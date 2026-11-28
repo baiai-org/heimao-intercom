@@ -2,8 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
-<title data-hm-title="">黑猫控制面板</title><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" href="/brand-icon.png"><script src="/brand.js"></script>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title data-hm-title="">黑猫控制面板</title><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" href="/brand-icon.png"><script>(()=>{try{const d=document.documentElement;d.dataset.panelBoot='1';d.dataset.panelBootLayout=localStorage.getItem('heimao.panel.layout.last.v1')==='detail'?'detail':'simple';setTimeout(()=>{if(d.dataset.panelBoot==='1')delete d.dataset.panelBoot;},1200);}catch(_){}})();</script><noscript><style>html[data-panel-boot="1"] main.workspace,html[data-panel-boot="1"] .mobile-dock{opacity:1!important;visibility:visible!important}</style></noscript><script src="/brand.js"></script>
 <style>
 :root {
   color-scheme: light;
@@ -2286,10 +2286,520 @@ html[data-motion="reduced"] .dispatch-cockpit::after {
     transition-duration: 0.01ms !important;
   }
 }
+/* ==================== RESPONSIVE ANTI-OVERFLOW & ZERO-FLASH BOOT (r11-140) ==================== */
+html[data-panel-boot="1"] main.workspace,
+html[data-panel-boot="1"] .mobile-dock {
+  opacity: 0;
+  visibility: hidden;
+}
+main.workspace {
+  transition: opacity 0.14s ease-out;
+}
+body[data-panel-layout="simple"]:not([data-layout-ready="1"]) .workspace {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Dynamic sticky offsets synchronized via ResizeObserver */
+.topbar {
+  top: var(--idbar-h, 28px);
+}
+body[data-panel-layout="simple"] .panel-nav {
+  top: calc(var(--idbar-h, 28px) + var(--topbar-h, 76px) + 12px);
+  max-height: calc(100dvh - var(--idbar-h, 28px) - var(--topbar-h, 76px) - 24px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* Global min-width: 0 across all viewports & zoom levels */
+.brand,
+.brand-text,
+.telemetry-strip,
+.hero-deck > *,
+.lcd-cockpit,
+.dispatch-cockpit,
+.vfo-cell,
+.kv-item,
+.rack-grid > *,
+.bottom-grid > *,
+.panel-content,
+.panel-page,
+.talk-main,
+.talk-side,
+.card,
+.mode-stage,
+.subcard,
+.ptt-console,
+.meters-box,
+.chrow,
+.chhead,
+.np2p-pub,
+.row > *,
+input[type=range],
+select,
+textarea {
+  min-width: 0;
+}
+
+.hero-deck {
+  grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr);
+}
+.bottom-grid {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+}
+.vfo-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.meter-row {
+  grid-template-columns: minmax(58px, 78px) minmax(0, 1fr) minmax(56px, 78px);
+}
+#ixSeg {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.step-strip {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.step-strip.fine {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+body[data-panel-layout="simple"] .talk-bento {
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+}
+@media (max-width: 1180px) {
+  .hero-deck,
+  .bottom-grid,
+  body[data-panel-layout="simple"] .talk-bento {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Unified wrapping & fluid form rows in both simple & detail layouts */
+.row {
+  flex-wrap: wrap;
+}
+.row > input[type=number],
+.row > input[type=text],
+.row > input[type=search],
+.row > input[type=password],
+.row > select {
+  flex: 1 1 120px;
+}
+.row label {
+  flex: 0 1 92px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.row label.tail-mode-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  width: auto;
+  white-space: normal;
+}
+.row input[type=range] {
+  flex: 1 1 110px;
+  min-width: 0;
+  max-width: 100%;
+}
+.row .val {
+  flex: 0 1 auto;
+  min-width: 56px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.row > .file-pick {
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 100%;
+}
+.card-head,
+.sec-label,
+.chhead,
+.panel-clock,
+.np2p-pub {
+  flex-wrap: wrap;
+}
+.card h2,
+.subcard-head,
+.stage-title,
+.lcd-tag,
+.brand-text h1 {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.brand-text h1 {
+  flex-wrap: wrap;
+}
+#handsetName {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* Long IPv6 / hostname / status wrapping across all widths */
+.np2p-pub .np2p-ip,
+.np2p-pub.np2p-pub6 .np2p-ip {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  font-size: clamp(13.5px, 1.8vw, 19px);
+  line-height: 1.35;
+}
+.np2p-pub .np2p-nat {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#ixDiag2,
+#ixState2,
+#npState1,
+#npDiag1,
+#sdrInfo,
+#ixTailInfo,
+.np2p-peerrow .np-addr,
+.np2p-peerrow .np-meta {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.np2p-peerrow .np-meta {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.np-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.np-acts button {
+  white-space: nowrap;
+}
+#panelReadState {
+  left: 12px;
+  right: 12px;
+  margin: 0 auto;
+  transform: none;
+  animation: none;
+  white-space: normal;
+  text-align: center;
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+}
+
+/* Collapsible bars & channel list headers */
+.orl-collapse-bar {
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  white-space: normal;
+  line-height: 1.35;
+}
+.orl-collapse-title {
+  flex: 1 1 150px;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.orl-collapse-meta {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.chname {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+.ch-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.ch-acts button {
+  white-space: nowrap;
+}
+
+/* Anti-clipping buttons & action rows */
+button {
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.25;
+  text-align: center;
+}
+#panelLayoutToggle,
+#panelThemeToggle,
+#panelMotionToggle,
+#maintenanceReboot,
+.eq-user-actions button,
+.step-strip button {
+  white-space: nowrap;
+}
+.ptt-main-row {
+  flex-wrap: wrap;
+}
+.ptt-main-row button {
+  height: auto;
+  min-height: 44px;
+  padding: 8px 14px;
+}
+.ptt-main-row #txBtn {
+  flex: 1 1 190px;
+}
+.ptt-main-row #mOn,
+.ptt-main-row #mOff {
+  flex: 1 1 88px;
+}
+.sdr-actions {
+  flex-wrap: wrap;
+}
+.sdr-actions button {
+  height: auto;
+  min-height: 44px !important;
+  padding: 8px 12px !important;
+}
+.sdr-actions #sdrBtn {
+  flex: 1 1 130px;
+}
+.sdr-actions #sdrBeep {
+  flex: 0 1 auto;
+}
+.sdr-actions #sdrPtt {
+  flex: 1 1 190px;
+}
+#ixSeg button {
+  min-width: 0;
+  padding: 9px 8px;
+}
+#ixSeg button .m-code,
+#ixSeg button .m-title {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.step-strip button {
+  min-width: 0;
+  padding: 4px 2px;
+  font-size: clamp(10px, 1.25vw, 11.5px);
+}
+#audioSpectrum .spectrum-switch {
+  max-width: 100%;
+}
+
+/* 6-Band EQ fader fix: eliminate 104px rotated-input layout overflow */
+.eq-fader-bank {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  padding: 12px 8px;
+}
+.eq-col {
+  min-width: 0;
+}
+.eq-fader-wrap {
+  position: relative;
+  width: 32px;
+  height: 116px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.eq-fader-wrap input[type=range] {
+  position: absolute;
+  width: 104px;
+  height: 6px;
+  margin: 0;
+  transform: rotate(-90deg);
+  flex: none;
+}
+
+/* Compact 3-column EQ user preset slots on medium widths (761px..1080px) while keeping 3-col contract >760px */
+@media (min-width: 761px) and (max-width: 1080px) {
+  #eqPresetList {
+    gap: 6px;
+  }
+  .eq-user-slot {
+    padding: 5px 6px;
+    gap: 4px;
+  }
+  .eq-user-slot strong {
+    font-size: 12px;
+  }
+  .eq-user-actions {
+    gap: 3px;
+  }
+  .eq-user-actions button {
+    padding: 4px 7px;
+    font-size: 11.5px;
+    min-height: 32px;
+  }
+  .eq-user-actions .eq-user-more {
+    width: 30px;
+    padding: 0;
+    font-size: 16px;
+  }
+}
+
+/* Narrow desktop simple layout (<= 900px): switch EQ faders to clean horizontal rows */
+@media (max-width: 900px) {
+  body[data-panel-layout="simple"] .eq-fader-bank {
+    grid-template-columns: 1fr;
+    gap: 9px;
+    padding: 10px 12px;
+  }
+  body[data-panel-layout="simple"] .eq-col {
+    display: grid;
+    grid-template-columns: 52px 44px minmax(0, 1fr) 48px;
+    align-items: center;
+    gap: 8px;
+  }
+  body[data-panel-layout="simple"] .eq-freq-lbl { order: 1; text-align: left; }
+  body[data-panel-layout="simple"] .eq-band-name { order: 2; text-align: left; }
+  body[data-panel-layout="simple"] .eq-fader-wrap {
+    order: 3;
+    position: static;
+    height: auto;
+    width: 100%;
+  }
+  body[data-panel-layout="simple"] .eq-fader-wrap input[type=range] {
+    position: static;
+    width: 100%;
+    transform: none;
+    height: 7px;
+  }
+  body[data-panel-layout="simple"] .eq-col .val { order: 4; text-align: right; }
+}
+
+@media (max-width: 760px) {
+  .topbar {
+    top: 0;
+    position: relative;
+  }
+  body[data-panel-layout="simple"] .panel-nav {
+    top: auto;
+    max-height: none;
+    overflow-y: visible;
+  }
+  .card,
+  .mode-stage {
+    overflow-x: visible;
+  }
+  .eq-fader-bank {
+    grid-template-columns: 1fr;
+    gap: 9px;
+    padding: 10px 12px;
+  }
+  .eq-col {
+    display: grid;
+    grid-template-columns: 48px 40px minmax(0, 1fr) 44px;
+    align-items: center;
+    gap: 6px;
+  }
+  .eq-freq-lbl { order: 1; text-align: left; }
+  .eq-band-name { order: 2; text-align: left; }
+  .eq-fader-wrap {
+    order: 3;
+    position: static;
+    width: 100%;
+    height: auto;
+  }
+  .eq-fader-wrap input[type=range] {
+    position: static;
+    width: 100%;
+    transform: none;
+    height: 7px;
+  }
+  .eq-col .val { order: 4; text-align: right; }
+  .telemetry-strip {
+    align-items: center;
+    gap: 6px;
+  }
+  #panelLayoutToggle {
+    min-height: 48px;
+    height: auto;
+  }
+  #maintenanceReboot,
+  #panelThemeToggle,
+  #panelMotionToggle {
+    min-height: 42px;
+    height: auto;
+    padding: 0 11px;
+  }
+  .vfo-digits .vfo-int {
+    font-size: clamp(22px, 6.2vw, 28px);
+  }
+  .vfo-digits .vfo-dec {
+    font-size: clamp(11.5px, 3.2vw, 14px);
+  }
+  body[data-panel-layout="simple"] .panel-page .vfo-digits .vfo-int {
+    font-size: clamp(22px, 6.2vw, 32px);
+  }
+  body[data-panel-layout="simple"] .panel-page .vfo-digits .vfo-dec {
+    font-size: clamp(11.5px, 3.2vw, 16px);
+  }
+  .meter-row {
+    grid-template-columns: 58px minmax(0, 1fr) 56px;
+    gap: 6px;
+  }
+  .meter-lbl {
+    font-size: 9.5px;
+  }
+  .meter-val {
+    font-size: 10.5px;
+  }
+}
+
+@media (max-width: 520px) {
+  #atxRow, #arxRow, #dtxRow, #drxRow {
+    flex-wrap: wrap;
+  }
+  #atxRow > label, #arxRow > label, #dtxRow > label, #drxRow > label {
+    flex: 1 0 100%;
+  }
+  #dtxRow > select, #drxRow > select,
+  #atxRow > select, #arxRow > select {
+    flex: 1 1 120px;
+  }
+}
+
+@media (max-width: 360px) {
+  .vfo-cell {
+    padding: 8px 8px;
+  }
+  #ixSeg {
+    gap: 4px;
+  }
+  #ixSeg button {
+    padding: 6px 4px;
+  }
+  #ixSeg button .m-code {
+    font-size: 8.5px;
+    letter-spacing: 0.02em;
+  }
+  #ixSeg button .m-title {
+    font-size: 11.5px;
+  }
+  .step-strip {
+    gap: 3px;
+  }
+  .step-strip button {
+    font-size: 10px;
+    padding: 4px 1px;
+  }
+}
+
+/* Recommended Option A: VFO stacks vertically only on ultra-narrow viewports (<= 340px) */
+@media (max-width: 340px) {
+  .vfo-grid {
+    grid-template-columns: 1fr;
+  }
+}
 </style>
 </head>
 <body data-panel-layout="simple" data-theme="light" data-radio-state="idle">
-<script>(()=>{try{const t=localStorage.getItem('heimao.panel.theme.v1')==='dark'?'dark':'light';document.documentElement.dataset.theme=t;document.body.dataset.theme=t;const m=localStorage.getItem('heimao.panel.motion.v1');const pref=(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)?'reduced':'standard';const fm=(m==='reduced'||m==='standard')?m:pref;document.documentElement.dataset.motion=fm;}catch(_){document.documentElement.dataset.theme='light';document.body.dataset.theme='light';document.documentElement.dataset.motion='standard';}})();</script>
+<script>(()=>{try{const t=localStorage.getItem('heimao.panel.theme.v1')==='dark'?'dark':'light';document.documentElement.dataset.theme=t;document.body.dataset.theme=t;const m=localStorage.getItem('heimao.panel.motion.v1');const pref=(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)?'reduced':'standard';const fm=(m==='reduced'||m==='standard')?m:pref;document.documentElement.dataset.motion=fm;if(document.documentElement.dataset.panelBootLayout==='detail'){document.body.dataset.panelLayout='detail';}}catch(_){document.documentElement.dataset.theme='light';document.body.dataset.theme='light';document.documentElement.dataset.motion='standard';}})();</script>
 <div class="ambient-field" aria-hidden="true"><i class="orb orb-a"></i><i class="orb orb-b"></i><i class="orb orb-c"></i></div>
 
 <!-- ==================== TOP COMMAND BAR ==================== -->
@@ -2312,6 +2822,7 @@ html[data-motion="reduced"] .dispatch-cockpit::after {
     </div>
   </div>
 </header>
+<script>(()=>{try{if(document.body.dataset.panelLayout==='detail'){const b=document.getElementById('panelLayoutToggle');if(b){b.textContent='切换到简洁版';b.setAttribute('aria-pressed','true');}}}catch(_){}})();</script>
 
 <main class="workspace">
 
@@ -2510,8 +3021,8 @@ html[data-motion="reduced"] .dispatch-cockpit::after {
         </div>
         <div class="row" style="margin:3px 0">
           <label>用户 / 密码</label>
-          <input type="text" id="ixUser2" maxlength="31" placeholder="用户名（空=匿名）" style="flex:1">
-          <input type="password" id="ixPass2" maxlength="47" placeholder="密码" style="flex:1">
+          <input type="text" id="ixUser2" maxlength="31" placeholder="用户名（空=匿名）" style="flex:1 1 120px">
+          <input type="password" id="ixPass2" maxlength="47" placeholder="密码" style="flex:1 1 120px">
           <button id="ixPassSet2" class="pri">保存</button>
         </div>
         <div class="row" style="margin:3px 0">
@@ -2557,8 +3068,8 @@ html[data-motion="reduced"] .dispatch-cockpit::after {
         </div>
         <div id="npPeerList"></div>
         <div class="row" style="margin:3px 0">
-          <input type="text" id="npPeerName" maxlength="96" placeholder="名称（最多24字符）" style="width:160px;flex:none">
-          <input type="text" id="npPeerAddr" maxlength="261" aria-label="对端域名或 IP" placeholder="peer.example.net 或域名:端口" style="flex:1">
+          <input type="text" id="npPeerName" maxlength="96" placeholder="名称（最多24字符）" style="flex:1 1 130px;min-width:0">
+          <input type="text" id="npPeerAddr" maxlength="261" aria-label="对端域名或 IP" placeholder="peer.example.net 或域名:端口" style="flex:2 1 160px;min-width:0">
           <button id="npPeerAdd" class="pri">添加对端</button>
         </div>
         <div class="row" style="margin:3px 0">
@@ -2571,7 +3082,7 @@ html[data-motion="reduced"] .dispatch-cockpit::after {
           <div class="subcard-head">高级：STUN、拒绝列表与网络诊断</div>
           <div class="row" style="margin:3px 0">
             <label>STUN 覆盖</label>
-            <input type="text" id="npStun" placeholder="host:port" style="flex:1">
+            <input type="text" id="npStun" placeholder="host:port" style="flex:1 1 130px;min-width:0">
             <button id="npStunSet" class="pri">应用</button>
           </div>
           <div id="npAccessBox" style="display:none;margin-top:8px">
@@ -2617,13 +3128,13 @@ html[data-motion="reduced"] .dispatch-cockpit::after {
         <span id="sdrBadge" class="tag-chip" style="font-size:11px">已关闭</span>
       </div>
       <div class="row sdr-actions">
-        <button id="sdrBtn" class="pri" style="flex:1">开启网络通联</button>
+        <button id="sdrBtn" class="pri">开启网络通联</button>
         <button id="sdrBeep" class="mini" title="播放 1 秒测试音，确认浏览器音频输出正常">测试喇叭</button>
-        <button id="sdrPtt" class="tx" style="flex:1" disabled>● 点击发射 (PTT)</button>
+        <button id="sdrPtt" class="tx" disabled>● 点击发射 (PTT)</button>
       </div>
       <div class="row" style="margin:0 0 6px;gap:8px;align-items:center">
         <span style="font-size:12px;color:var(--dim);white-space:nowrap">麦克风</span>
-        <select id="sdrMic" style="flex:1">
+        <select id="sdrMic" style="flex:1 1 150px;min-width:0">
           <option value="">（默认设备）</option>
         </select>
         <button id="sdrMicScan" class="mini">刷新</button>
@@ -2742,7 +3253,7 @@ html[data-motion="reduced"] .dispatch-cockpit::after {
       <div class="row" id="drxRow" style="display:none">
         <label>└ 数码 RX</label>
         <select id="drx"></select>
-        <select id="drxp" style="flex:0 0 86px">
+        <select id="drxp" style="flex:0 1 88px;min-width:74px">
           <option value="N">正相 N</option>
           <option value="I">反相 I</option>
         </select>
@@ -2763,7 +3274,7 @@ html[data-motion="reduced"] .dispatch-cockpit::after {
       <div class="row" id="dtxRow" style="display:none">
         <label>└ 数码 TX</label>
         <select id="dtx"></select>
-        <select id="dtxp" style="flex:0 0 86px">
+        <select id="dtxp" style="flex:0 1 88px;min-width:74px">
           <option value="N">正相 N</option>
           <option value="I">反相 I</option>
         </select>
@@ -2791,19 +3302,19 @@ html[data-motion="reduced"] .dispatch-cockpit::after {
         <div class="subcard-head">前置面板按键映射</div>
         <div class="row">
           <label>VOL+</label>
-          <select id="fpk0" style="flex:1"></select>
+          <select id="fpk0" style="flex:1 1 130px;min-width:0"></select>
         </div>
         <div class="row">
           <label>VOL-</label>
-          <select id="fpk1" style="flex:1"></select>
+          <select id="fpk1" style="flex:1 1 130px;min-width:0"></select>
         </div>
         <div class="row">
           <label>CH+</label>
-          <select id="fpk2" style="flex:1"></select>
+          <select id="fpk2" style="flex:1 1 130px;min-width:0"></select>
         </div>
         <div class="row">
           <label>CH-</label>
-          <select id="fpk3" style="flex:1"></select>
+          <select id="fpk3" style="flex:1 1 130px;min-width:0"></select>
         </div>
       </div>
 
@@ -2825,15 +3336,15 @@ html[data-motion="reduced"] .dispatch-cockpit::after {
       </div>
       <div class="row" style="flex-wrap:wrap;align-items:center">
         <label>应用模式</label>
-        <label style="display:flex;align-items:center;gap:4px;width:auto">
+        <label class="tail-mode-chk">
           <input type="checkbox" id="ixTailM0" value="1" checked>
           MODE 00 · 本地射频
         </label>
-        <label style="display:flex;align-items:center;gap:4px;width:auto">
+        <label class="tail-mode-chk">
           <input type="checkbox" id="ixTailM1" value="2" checked>
           MODE 01 · 公网 P2P
         </label>
-        <label style="display:flex;align-items:center;gap:4px;width:auto">
+        <label class="tail-mode-chk">
           <input type="checkbox" id="ixTailM2" value="4" checked>
           MODE 02 · 网络中继
         </label>
@@ -3085,8 +3596,8 @@ html[data-motion="reduced"] .dispatch-cockpit::after {
       <div id="otaResetSection" class="subcard">
         <div class="subcard-head">固件手动升级与恢复设置</div>
         <div class="row" style="margin-top:4px;margin-bottom:0;gap:8px">
-          <button id="facReset" class="warn-btn" style="flex:1;padding:9px 12px;min-height:40px">面板恢复默认参数</button>
-          <button id="facWipe" type="button" disabled class="warn-btn" style="flex:1;padding:9px 12px;min-height:40px">彻底恢复出厂设置</button>
+          <button id="facReset" class="warn-btn" style="flex:1 1 160px;padding:9px 12px;min-height:40px">面板恢复默认参数</button>
+          <button id="facWipe" type="button" disabled class="warn-btn" style="flex:1 1 160px;padding:9px 12px;min-height:40px">彻底恢复出厂设置</button>
         </div>
         <div class="row" style="margin-top:8px;margin-bottom:0;gap:8px">
           <label class="file-pick" id="otaPick">
@@ -5644,10 +6155,11 @@ function renderNp2p(s) {
       '<span class="np-st ' + stCls + '">' + st + '</span>' +
       '<span class="np-meta">rtt ' + (p.rtt_ms >= 0 ? p.rtt_ms + 'ms' : '-') +
         ' · rx ' + p.rx + ' / tx ' + p.tx + ' / 丢 ' + p.drop + '</span>' +
+      '<span class="np-acts">' +
       (indirect ? '' : '<button type="button" class="pri" data-np-knock="' + i + '">重连</button>') +
       (np.labels_version >= 1 && p.id ? '<button type="button" data-np-rename="' + escHtml(p.id) + '">改名</button>' : '') +
       '<button type="button" data-np-del="' + i + '">删除</button>' +
-      '</div>';
+      '</span></div>';
   });
   $('npPeerList').innerHTML = rows.length
     ? rows.join('')
@@ -5736,9 +6248,9 @@ function renderChannels() {
   }
   $('chList').innerHTML = a.map(function(c) {
     return '<div class="chrow"><div class="chhead"><span class="chidx">CH' + String(c.i + 1).padStart(2, '0') + '</span><span class="chname">' + escHtml(c.name) + '</span>' +
-      '<button data-ch="load" data-i="' + c.i + '" class="pri"' + (c.compatible ? '' : ' disabled') + '>调谐</button>' +
+      '<span class="ch-acts"><button data-ch="load" data-i="' + c.i + '" class="pri"' + (c.compatible ? '' : ' disabled') + '>调谐</button>' +
       '<button data-ch="bridge" data-i="' + (c.i + 1) + '" title="绑定为模拟桥接频道"' + (c.compatible ? '' : ' disabled') + '>桥接</button>' +
-      '<button data-ch="del" data-i="' + c.i + '">删</button></div>' +
+      '<button data-ch="del" data-i="' + c.i + '">删</button></span></div>' +
       '<div class="chdata"><span class="chrx">RX ' + fx(c) + '</span>' +
         '<span class="chtx">TX ' + ft(c) + '</span><span class="chunit">MHz</span></div>' +
       '<div class="chdata2">' + escHtml(c.band) + (c.compatible ? '' : ' · 本模块不可调用') + ' · 亚音 ' + escHtml(c.txt === '0000' ? '关' : c.txt) + '/' + escHtml(c.rxt === '0000' ? '关' : c.rxt) +
@@ -6117,6 +6629,7 @@ async function refresh() {
       renderTail();
     }
     readSucceeded = true;
+    if (s.device_id && typeof window._syncPanelLayoutPref === 'function') window._syncPanelLayoutPref(s.device_id);
     const wasDelayed = panelStatusFails >= 2;
     panelStatusFails = 0; panelLiveFails = 0;
     panelSeen(); panelStatusAt = Date.now();
@@ -6692,11 +7205,28 @@ refresh();
   const hiddenChanges=originalTree.filter(x=>x.hidden!==x.el.hidden);
   const parents=new Set(changedEdges.map(x=>x.el));
   for(const el of main.querySelectorAll('*'))if(!originalSet.has(el)&&[...el.childNodes].some(n=>originalSet.has(n)))parents.add(el);
+  const LAST_LAYOUT_KEY='heimao.panel.layout.last.v1';
+  const bootLayout=document.documentElement.dataset.panelBootLayout==='detail'?'detail':'simple';
   let simpleTree=[],simpleHidden=[],layout='simple',preferenceKey='',manualChoice=false;
   const toggle=document.getElementById('panelLayoutToggle');
   const dock=document.getElementById('txBtnMob').parentElement;
-  function applyLayout(next){
+  function syncStickyOffsets(){
+    try{
+      const root=document.documentElement;
+      const idBar=document.getElementById('orlIdBar');
+      const topbar=document.querySelector('.topbar');
+      const ih=idBar?Math.ceil(idBar.getBoundingClientRect().height):0;
+      const th=topbar?Math.ceil(topbar.getBoundingClientRect().height):0;
+      if(ih>0)root.style.setProperty('--idbar-h',ih+'px');
+      if(th>0)root.style.setProperty('--topbar-h',th+'px');
+    }catch(_){}
+  }
+  function isPanelIdle(){
+    return !talkBusy && !txOn && !(SDR.ptt||SDR.keyed||SDR.keyPending||SDR.releasePending);
+  }
+  function applyLayout(next,opts){
     if(next===layout)return;
+    const silent=!!(opts&&opts.silent);
     if(next==='detail'){
       simpleTree=[...parents].map(el=>({el,nodes:[...el.childNodes]}));
       simpleHidden=hiddenChanges.map(x=>({el:x.el,hidden:x.el.hidden}));
@@ -6714,16 +7244,70 @@ refresh();
     layout=next;document.body.dataset.panelLayout=layout;
     toggle.textContent=layout==='simple'?'切换到详细版':'切换到简洁版';
     toggle.setAttribute('aria-pressed',String(layout==='detail'));
-    window.scrollTo(0,0);
+    syncStickyOffsets();
+    if(!silent)window.scrollTo(0,0);
+  }
+  function persistLayout(next){
+    try{localStorage.setItem(LAST_LAYOUT_KEY,next);}catch(_){}
+    if(preferenceKey)try{localStorage.setItem(preferenceKey,next);}catch(_){}
   }
   toggle.onclick=async()=>{if(busy)return;busy=true;try{if(!await release())return;applyLayout(layout==='simple'?'detail':'simple');manualChoice=true;
-    if(preferenceKey)try{localStorage.setItem(preferenceKey,layout);}catch(e){}notice.textContent='';
+    persistLayout(layout);notice.textContent='';
   }catch(e){notice.textContent='停止发射未确认：'+e.message;}finally{busy=false;}};
-  async function loadPreference(){const id=window._st?.device_id;if(!id||preferenceKey||busy)return;preferenceKey='heimao.panel.layout.v1.'+id;
-    let saved='simple';try{if(manualChoice)localStorage.setItem(preferenceKey,layout);else saved=localStorage.getItem(preferenceKey);}catch(e){}
-    if(saved==='detail'){busy=true;try{if(await release())applyLayout('detail');}catch(e){notice.textContent='停止发射未确认：'+e.message;}finally{busy=false;}}
+  function loadPreference(explicitId){
+    const id=explicitId||window._st?.device_id||window.ORLControl?.device;
+    if(!id||preferenceKey||busy)return;
+    preferenceKey='heimao.panel.layout.v1.'+id;
+    let saved='simple';
+    try{
+      if(manualChoice){localStorage.setItem(preferenceKey,layout);localStorage.setItem(LAST_LAYOUT_KEY,layout);return;}
+      saved=localStorage.getItem(preferenceKey)||'simple';
+    }catch(_){}
+    const target=saved==='detail'?'detail':'simple';
+    if(target===layout){
+      try{localStorage.setItem(LAST_LAYOUT_KEY,layout);}catch(_){}
+      return;
+    }
+    if(isPanelIdle()){
+      applyLayout(target,{silent:true});
+      try{localStorage.setItem(LAST_LAYOUT_KEY,layout);}catch(_){}
+      return;
+    }
+    busy=true;
+    release().then(ok=>{if(ok){applyLayout(target,{silent:true});try{localStorage.setItem(LAST_LAYOUT_KEY,layout);}catch(_){}}})
+      .catch(e=>{notice.textContent='停止发射未确认：'+e.message;})
+      .finally(()=>{busy=false;});
   }
-  setInterval(()=>{status();loadPreference();},1000);status();change('talk').then(loadPreference);
+  window._syncPanelLayoutPref=loadPreference;
+  try{
+    // Initialize active simple page synchronously without async paint flicker
+    for(const [key,p] of Object.entries(pages))p.hidden=key!=='talk';
+    for(const b of nav.querySelectorAll('[data-page]')){b.classList.toggle('on',b.dataset.page==='talk');b.setAttribute('aria-current',b.dataset.page==='talk'?'page':'false');}
+    if(bootLayout==='detail'){
+      applyLayout('detail',{silent:true});
+    }else{
+      document.body.dataset.panelLayout='simple';
+      toggle.textContent='切换到详细版';
+      toggle.setAttribute('aria-pressed','false');
+      dock.hidden=true;
+    }
+    document.body.dataset.layoutReady='1';
+    syncStickyOffsets();
+  }finally{
+    delete document.documentElement.dataset.panelBoot;
+    delete document.documentElement.dataset.panelBootLayout;
+  }
+  if(typeof ResizeObserver==='function'){
+    const ro=new ResizeObserver(syncStickyOffsets);
+    const idBar=document.getElementById('orlIdBar'),topbar=document.querySelector('.topbar');
+    if(idBar)ro.observe(idBar);
+    if(topbar)ro.observe(topbar);
+  }
+  window.addEventListener('resize',syncStickyOffsets,{passive:true});
+  if(window.ORLControl&&window.ORLControl.identity){
+    window.ORLControl.identity.then(d=>{if(d&&d.device_id)loadPreference(d.device_id);}).catch(()=>{});
+  }
+  setInterval(()=>{status();loadPreference();},1000);status();loadPreference();
 })();
 
 /* ==================== LIQUID GLASS C+ INTERACTION CONTROLLER ==================== */

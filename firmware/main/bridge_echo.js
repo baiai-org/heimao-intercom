@@ -26,12 +26,12 @@
     root.className = 'subcard';
     root.innerHTML = `<div class="subcard-head"><span>模拟桥接伪回波 · 纯空白载波</span><span data-be="state">等待手台状态</span></div>
       <div data-be="form" hidden>
-        <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-be="enabled">启用模拟桥接伪回波（收到手台信号结束后发空白载波回波）</label>
+        <label style="display:flex;align-items:center;gap:8px;white-space:normal"><input type="checkbox" data-be="enabled" style="flex:none">启用模拟桥接伪回波（收到手台信号结束后发空白载波回波）</label>
         <div class="row" style="flex-wrap:wrap;margin:8px 0">
           <label>回波延时</label>
-          <input data-be="delay" type="number" min="1" max="5000" step="1" inputmode="decimal" style="width:104px;flex:none">
-          <select data-be="unit" aria-label="伪回波时间单位" style="min-width:72px;flex:0 0 72px"><option value="ms">毫秒</option><option value="s">秒</option></select>
-          <select data-be="delayPreset" aria-label="回波延时预设" style="min-width:96px;flex:0 1 110px">
+          <input data-be="delay" type="number" min="1" max="5000" step="1" inputmode="decimal" style="flex:1 1 88px;min-width:74px;max-width:130px">
+          <select data-be="unit" aria-label="伪回波时间单位" style="flex:0 1 78px;min-width:68px"><option value="ms">毫秒</option><option value="s">秒</option></select>
+          <select data-be="delayPreset" aria-label="回波延时预设" style="flex:1 1 120px;min-width:108px">
             <option value="">延时预设</option><option value="50">50 ms</option><option value="100">100 ms</option>
             <option value="200">200 ms</option><option value="500">500 ms</option><option value="1000">1 秒</option>
             <option value="2000">2 秒</option><option value="5000">5 秒</option>
@@ -39,9 +39,9 @@
         </div>
         <div class="row" style="flex-wrap:wrap;margin:6px 0">
           <label>回波时长</label>
-          <input data-be="dur" type="number" min="1" max="5000" step="1" inputmode="decimal" style="width:104px;flex:none">
-          <span data-be="durUnit" style="font-size:12px;color:var(--dim);min-width:34px">毫秒</span>
-          <select data-be="durPreset" aria-label="回波时长预设" style="min-width:96px;flex:0 1 110px">
+          <input data-be="dur" type="number" min="1" max="5000" step="1" inputmode="decimal" style="flex:1 1 88px;min-width:74px;max-width:130px">
+          <span data-be="durUnit" style="font-size:12px;color:var(--dim);flex:0 0 auto;min-width:30px">毫秒</span>
+          <select data-be="durPreset" aria-label="回波时长预设" style="flex:1 1 120px;min-width:108px">
             <option value="">时长预设</option><option value="50">50 ms</option><option value="150">150 ms</option>
             <option value="300">300 ms</option><option value="500">500 ms</option><option value="1000">1 秒</option>
             <option value="2000">2 秒</option><option value="5000">5 秒</option>

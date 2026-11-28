@@ -53,9 +53,18 @@
     const below = bottom - anchor.bottom - 4;
     const above = anchor.top - headerBottom - 4;
     menu.style.maxHeight = '';
+    menu.style.left = '';
+    menu.style.right = '';
     const opensAbove = menu.offsetHeight > below && above > below;
     menu.classList.toggle('opens-above', opensAbove);
     menu.style.maxHeight = Math.max(0, opensAbove ? above : below) + 'px';
+    const rect = menu.getBoundingClientRect();
+    if (rect.left < 8) {
+      menu.style.right = 'auto';
+      menu.style.left = Math.max(-anchor.left + 8, -(rect.width - anchor.width)) + 'px';
+    } else if (rect.right > window.innerWidth - 8) {
+      menu.style.right = Math.max(0, rect.right - (window.innerWidth - 8)) + 'px';
+    }
   }
 
   const rows = [1, 2, 3].map(slot => {

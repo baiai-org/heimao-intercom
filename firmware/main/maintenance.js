@@ -162,7 +162,7 @@
     const button=document.createElement('button');button.id='maintenanceReboot';button.type='button';button.className='warn-btn';button.textContent='重启本机';
     el('panelLayoutToggle').after(button);button.onclick=reboot;
     if (el('facWipe')) el('facWipe').onclick=factoryReset;
-    const style=document.createElement('style');style.textContent='#maintenanceDays{display:flex;gap:8px 14px;flex-wrap:wrap;margin:8px 0}#maintenanceBox input[type=time]{max-width:130px}#maintenanceBox label{white-space:normal}#maintenanceBox .row{flex-wrap:wrap}#maintenanceBox .row>label{flex:0 0 90px;min-width:90px}#maintenanceForm button{min-height:38px;padding:6px 14px}#maintenanceBox{margin-top:12px}#maintenanceBox input[type=checkbox]{width:18px;height:18px;vertical-align:middle}';document.head.append(style);
+    const style=document.createElement('style');style.textContent='#maintenanceDays{display:flex;gap:8px 14px;flex-wrap:wrap;margin:8px 0}#maintenanceBox input[type=time]{max-width:100%;width:min(140px,100%);flex:0 1 140px}#maintenanceBox label{white-space:normal}#maintenanceBox .row{flex-wrap:wrap}#maintenanceBox .row>label{flex:0 1 90px;min-width:72px}#maintenanceForm button{min-height:38px;padding:6px 14px}#maintenanceBox{margin-top:12px}#maintenanceBox input[type=checkbox]{width:18px;height:18px;vertical-align:middle}#maintenanceState,#maintenanceClock,#maintenanceMessage,#maintenanceUptime{overflow-wrap:anywhere;word-break:break-word}';document.head.append(style);
     el('maintenanceForm').addEventListener('input',()=>{dirty=true;note('有未保存的维护设置');});
     el('maintenanceReload').onclick=()=>{if(saving || waitingBoot)return;dirty=false;refresh();};
     el('maintenanceSave').onclick=async()=>{
@@ -257,7 +257,7 @@
     },
     edit(peer,revision) {
       if (el('peerLabelDialog')) return;
-      const dialog=document.createElement('dialog');dialog.id='peerLabelDialog';dialog.style.cssText='width:min(430px,90vw);box-sizing:border-box;background:var(--bg-1,#ffffff);color:var(--fg,#1d1d1f);border:1px solid var(--line-hi,rgba(15,23,42,.18));border-radius:16px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.22)';
+      const dialog=document.createElement('dialog');dialog.id='peerLabelDialog';dialog.style.cssText='width:min(430px,92vw);max-height:90dvh;overflow-y:auto;box-sizing:border-box;background:var(--bg-1,#ffffff);color:var(--fg,#1d1d1f);border:1px solid var(--line-hi,rgba(15,23,42,.18));border-radius:16px;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,.22)';
       dialog.innerHTML='<form><h3 style="margin:0 0 8px">修改对端名称</h3><p id="peerLabelAddress" style="overflow-wrap:anywhere;color:var(--dim,#7c7c84);font-size:12.5px"></p><label for="peerLabelInput" style="font-size:13px">名称（最多24字符，留空恢复默认）</label><input id="peerLabelInput" maxlength="96" style="box-sizing:border-box;width:100%;margin:10px 0;font-size:15px">'+
         '<p id="peerLabelError" role="status" style="color:var(--rose,#d92620);font-size:12.5px"></p><div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" id="peerLabelCancel">取消</button><button id="peerLabelSave" class="pri" type="submit">保存</button></div></form>';
       document.body.append(dialog);el('peerLabelAddress').textContent=peer.ip?(peer.ip.includes(':')?'['+peer.ip+']':peer.ip)+':'+peer.port:'经枢纽转发';

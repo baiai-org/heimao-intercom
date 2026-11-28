@@ -23,16 +23,16 @@
     root.className = 'subcard';
     root.innerHTML = `<div class="subcard-head"><span>发射后接收抑制 · 固定时间</span><span data-rg="state">等待手台状态</span></div>
       <div data-rg="form" hidden>
-        <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-rg="enabled">启用发射后接收抑制</label>
+        <label style="display:flex;align-items:center;gap:8px;white-space:normal"><input type="checkbox" data-rg="enabled" style="flex:none">启用发射后接收抑制</label>
         <div class="row" style="flex-wrap:wrap;margin:8px 0">
-          <label>保护时间</label><input data-rg="delay" type="number" min="0.001" max="60" step="0.001" inputmode="decimal" style="width:112px;flex:none">
-          <select data-rg="unit" aria-label="时间单位" style="min-width:76px;flex:0 0 76px"><option value="s">秒</option><option value="ms">毫秒</option></select>
-          <button type="button" data-rg="minus" aria-label="减少保护时间">−</button>
-          <button type="button" data-rg="plus" aria-label="增加保护时间">＋</button>
-          <select data-rg="step" aria-label="微调步进"><option value="1">每步 1 ms</option><option value="10">每步 10 ms</option><option value="100">每步 100 ms</option><option value="1000">每步 1000 ms</option></select>
+          <label>保护时间</label><input data-rg="delay" type="number" min="0.001" max="60" step="0.001" inputmode="decimal" style="flex:1 1 88px;min-width:74px;max-width:130px">
+          <select data-rg="unit" aria-label="时间单位" style="flex:0 1 78px;min-width:68px"><option value="s">秒</option><option value="ms">毫秒</option></select>
+          <button type="button" data-rg="minus" aria-label="减少保护时间" style="flex:0 0 38px;padding:0">−</button>
+          <button type="button" data-rg="plus" aria-label="增加保护时间" style="flex:0 0 38px;padding:0">＋</button>
+          <select data-rg="step" aria-label="微调步进" style="flex:1 1 130px;min-width:118px"><option value="1">每步 1 ms</option><option value="10">每步 10 ms</option><option value="100">每步 100 ms</option><option value="1000">每步 1000 ms</option></select>
         </div>
         <div class="row" style="flex-wrap:wrap;margin:4px 0"><label>快速填入</label>
-          <select data-rg="preset" aria-label="保护时间预设"><option value="">自定义</option><option value="100">100 ms</option><option value="250">250 ms</option><option value="500">500 ms</option><option value="1000">1 秒</option><option value="2000">2 秒</option><option value="3000">3 秒</option><option value="5000">5 秒</option><option value="10000">10 秒</option></select>
+          <select data-rg="preset" aria-label="保护时间预设" style="flex:1 1 130px;min-width:118px"><option value="">自定义</option><option value="100">100 ms</option><option value="250">250 ms</option><option value="500">500 ms</option><option value="1000">1 秒</option><option value="2000">2 秒</option><option value="3000">3 秒</option><option value="5000">5 秒</option><option value="10000">10 秒</option></select>
         </div>
         <details><summary>高级选项：触发来源与屏蔽出口</summary>
           <div style="margin-top:8px">哪些射频发射结束后触发：</div>
