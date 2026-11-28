@@ -32,6 +32,7 @@ enum {
 };
 
 void audio_spectrum_init(void);
+bool audio_spectrum_active(void);
 void audio_spectrum_tap(audio_spectrum_path_t path, const int16_t *pcm, size_t samples);
 /* A non-zero session marks first-party bridge audio.  Its direction and talk
  * span win automatic routing over a same-time local speaker copy. */

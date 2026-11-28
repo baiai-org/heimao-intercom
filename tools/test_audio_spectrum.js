@@ -114,7 +114,14 @@ async function poll(buffer) {
   await poll(rebootBuf);
   await poll(packet(320, 320, 1, 13));
   assert.equal(requests.at(-1).searchParams.get('select'), '13', 'reboot should re-apply selection');
+  /* r11-147: active poll cadence is 80 ms, idle is 240 ms, and clockOffset
+   * relaxes to follow long-term crystal drift instead of locking forever. */
+  assert.equal([...timers.values()][0].delay, 80, 'active radio poll should be 80 ms');
+  const idleBuf = packet(640, 0, 1, 13);
+  new DataView(idleBuf).setUint32(12, 0, true); /* mask = 0 */
+  await poll(idleBuf);
+  assert.equal([...timers.values()][0].delay, 240, 'idle radio poll should be 240 ms');
   worker.onmessage({data:{type:'stop', epoch:10}});
   assert.equal(timers.size, 0);
-  console.log('PASS: 25 real windows/s, two narrow peaks, gap isolation, source change, skew safety, reboot select and malformed reply recovery');
+  console.log('PASS: 25 real windows/s, two narrow peaks, gap isolation, source change, skew safety, reboot select, 80/240 ms cadence and malformed reply recovery');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1303,11 +1303,12 @@ static esp_err_t relay_start(const netcom_cfg_t *cfg)
         snprintf(s_start_err, sizeof(s_start_err), "mqtt client start failed");
         (void)relay_stop(); return ESP_FAIL;
     }
-    /* Keep Opus encoding/MQTT TX unpinned at prio 7: below Core 1 monitor(12)
+    /* Pin Opus encoding/MQTT TX to Core 1 at prio 7: below Core 1 monitor(12)
      * / playout(8), above Core 0 HTTP/HTTPS(6) and ptt(6), so real-time voice
-     * publishes are never preempted into multi-frame stalls by /api/status. */
-    if (xTaskCreateWithCaps(relay_tx_task, "rel_tx", 16384, NULL, 7,
-                            &s_tx_task, MALLOC_CAP_SPIRAM) != pdPASS) {
+     * publishes are never preempted by /api/status AND never preempt Core 0
+     * HTTPS/spectrum handlers during RF->MQTT bridge or handset TX. */
+    if (xTaskCreatePinnedToCoreWithCaps(relay_tx_task, "rel_tx", 16384, NULL, 7,
+                                        &s_tx_task, 1, MALLOC_CAP_SPIRAM) != pdPASS) {
         snprintf(s_start_err, sizeof(s_start_err), "tx task create failed");
         (void)relay_stop(); return ESP_ERR_NO_MEM;
     }

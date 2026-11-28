@@ -2590,8 +2590,8 @@ static esp_err_t netp2pnet_start(const netcom_cfg_t *cfg)
     }
     s_tx_stop = false;
     if (!s_tx_task) {
-        if (xTaskCreateWithCaps(np_tx_task, "np_tx", 16384, NULL, 5,
-                                &s_tx_task, MALLOC_CAP_SPIRAM) != pdPASS) {
+        if (xTaskCreatePinnedToCoreWithCaps(np_tx_task, "np_tx", 16384, NULL, 5,
+                                            &s_tx_task, 1, MALLOC_CAP_SPIRAM) != pdPASS) {
             s_tx_task = NULL;
             ESP_LOGE(TAG, "start: tx task failed");
             (void)netp2pnet_stop();

@@ -216,7 +216,23 @@ int main(void)
     assert(read_le32(reply + 32) > 0);
     assert(read_le32(reply + 36) == SPECTRUM_RF_MQTT);
     assert((read_le32(reply + 48) & REPLY_BRIDGE) != 0);
-    puts("PASS: routing, ring wrap, 960 samples preserved across a 20 ms miss, 1200 ms catch-up, lease recovery, delayed dual-path TX, burst gap tolerance and MQTT bridge REPLY_BRIDGE stability");
+    /* r11-147: RF_MQTT priority beats RF_SPEAKER, audio_spectrum_active() tracks
+     * lease state, and 512-slot PSRAM tap queue absorbs 1.5 s of 3-slot/16 ms
+     * denoised bridge + speaker burst without overflow. */
+    assert(audio_spectrum_active());
+    const uint32_t ovf_r147 = read_le32(reply + 40);
+    for (unsigned frame = 0; frame < 95; ++frame) {
+        clock_ms += 16; /* ~1.52 s burst with 2 denoised + 1 speaker taps/block = 285 slots */
+        audio_spectrum_tap_session(SPECTRUM_RF_MQTT, bridge_sess, block, 160);
+        audio_spectrum_tap_session(SPECTRUM_RF_MQTT, bridge_sess, block, 96);
+        audio_spectrum_tap(SPECTRUM_RF_SPEAKER, block, 256);
+    }
+    audio_spectrum_read(0, 0, false, SPECTRUM_AUTO, reply);
+    assert(read_le32(reply + 36) == SPECTRUM_RF_MQTT);
+    assert(read_le32(reply + 40) == ovf_r147);
+    clock_ms += LEASE_MS + 100;
+    assert(!audio_spectrum_active());
+    puts("PASS: routing, ring wrap, 960 samples preserved across a 20 ms miss, 1200 ms catch-up, lease recovery, delayed dual-path TX, burst gap tolerance, MQTT bridge REPLY_BRIDGE stability and r11-147 burst capacity");
     return 0;
 }
 """

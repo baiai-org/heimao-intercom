@@ -132,10 +132,19 @@
       current.boardElapsed = elapsed;
       const offset = received - elapsed - rtt / 2;
       // Requests delayed in the server queue give a biased clock estimate.
-      // Use the fastest observed exchange for this device boot.
+      // Track the lowest-RTT baseline and refresh periodically (>=10 s) so
+      // long-term crystal drift never locks a stale offset without jittering
+      // short-term sample spacing.
       if (reboot || rtt < current.clockRtt) {
         current.clockRtt = rtt;
         current.clockOffset = offset;
+        current.clockSyncedAt = received;
+      } else if (current.clockSyncedAt !== null && received - current.clockSyncedAt >= 10000) {
+        current.clockRtt = Math.min(120, current.clockRtt + 2);
+        if (rtt <= current.clockRtt + 12) {
+          current.clockOffset += (offset - current.clockOffset) * 0.25;
+          current.clockSyncedAt = received;
+        }
       }
       if (restart || gap) {
         fill = 0;
@@ -171,7 +180,7 @@
         bridgeSession, bridgeDirection, bridgeActive: !!(flags & 8),
         gapFirst, gapEnd, gapSamples, gapReason,
         sourceLag: count ? stampLag + (segmentEnd - first - count) / (sampleRate / 1000) : 0});
-      return {mask, behind: latest - current.after};
+      return {mask, behind: latest - current.after, samples: count};
     }
 
     async function read(current) {
@@ -184,17 +193,17 @@
       const timeout = setTimeout(() => controller.abort(), 2500);
       const query = new URLSearchParams({after: current.after, generation: current.generation});
       if (current.selection !== null) query.set('select', current.selection);
-      let interval = 140;
+      let interval = 80;
       try {
         const response = await fetch('/api/audio_spectrum?' + query, {cache:'no-store', signal:controller.signal});
         if (!response.ok) throw new Error(response.status === 503 ? 'busy' : 'network');
         const buffer = await response.arrayBuffer();
         if (session !== current) return;
         const elapsed = performance.now() - started;
-        const {mask, behind} = decode(buffer, current, performance.timeOrigin + performance.now(), elapsed);
+        const {mask, behind, samples} = decode(buffer, current, performance.timeOrigin + performance.now(), elapsed);
         current.errors = 0;
         current.lastGood = performance.now();
-        interval = behind ? 0 : mask ? 140 : 240;
+        interval = behind ? 0 : (mask || samples) ? 80 : 240;
       } catch (error) {
         if (session !== current) return;
         const reason = error.message === 'format' || error.message === 'busy' ? error.message : 'network';
@@ -231,7 +240,7 @@
       fill = 0;
       if (data.type === 'stop') return;
       session = {mode: data.type, epoch: data.epoch, selection: data.selection, desiredSelection: data.selection,
-        generation: 0, boot: null, boardNow: null, clockRtt: Infinity, clockOffset: 0, after: 0, anchor: null,
+        generation: 0, boot: null, boardNow: null, clockRtt: Infinity, clockOffset: 0, clockSyncedAt: null, after: 0, anchor: null,
         errors: 0, lastGood: performance.now()};
       if (session.mode === 'radio') void read(session);
     };
@@ -851,10 +860,11 @@
   let lastCommit = 0;
   let playhead = -Infinity;
   let gridTime = 0;
-  let lead = 220;
+  let lead = 300;
   let mask = 0;
   let radioKnown = false;
   let captureActive = false;
+  let lastBoardSampleAt = 0;
   let acceptedSource = null;
   let presentedSource = null;
   let candidate = null;
@@ -895,7 +905,7 @@
     if (transition === '正在切换音源' && transitionStarted > 0 && now - transitionStarted >= 1200) {
       transition = '';
     }
-    const waiting = holdStarted !== null && now - holdStarted >= 100;
+    const waiting = holdStarted !== null && now - holdStarted >= 280;
     const message = streamProblem || (drawProblem ? '频谱绘制异常' : '') ||
       transition || (waiting ? '频谱补帧中' : '');
     if (errorLabel.textContent !== message) errorLabel.textContent = message;
@@ -994,7 +1004,7 @@
     if (waiting) {
       if (holdStarted === null) { holdStarted = now; ++stats.waits; }
       stats.maxWaitMs = Math.max(stats.maxWaitMs, Math.round(now - holdStarted));
-      if (now - holdStarted < 350) target = lastRow.at + rowMs / 2;
+      if (now - holdStarted < 450) target = lastRow.at + rowMs / 2;
     } else if (holdStarted !== null) {
       const duration = Math.round(now - holdStarted);
       if (duration >= 40) record('front-wait', {ms:duration});
@@ -1084,7 +1094,10 @@
     if (data.boot !== undefined) {
       radioKnown = true;
       mask = data.mask;
-      captureActive = !!mask || !!data.samples;
+      const nowMs = performance.now();
+      if (data.samples) lastBoardSampleAt = nowMs;
+      const tailingSilence = !data.samples && lastBoardSampleAt > 0 && nowMs - lastBoardSampleAt >= 160;
+      captureActive = !!data.samples || (!!mask && !tailingSilence);
       if (!captureActive && transition === '正在切换音源') transition = '';
     }
     if (data.rtt !== undefined) {
@@ -1097,9 +1110,10 @@
       if (data.rtt >= 250) record('fetch-delay', {ms:Math.round(data.rtt)});
       if (data.rows.length) {
         stats.fftMs = data.fftMs;
-        const target = Math.max(200, Math.min(340, 155 + data.rtt * 0.85));
+        const target = Math.max(280, Math.min(520, 200 + data.rtt * 1.15));
         const queued = lastRow ? lastRow.at - playhead : lead;
-        lead += Math.max(-2, Math.min(6, target + (queued < rowMs ? 25 : 0) - lead));
+        const stepUp = queued < rowMs ? 35 : 25;
+        lead += Math.max(-2, Math.min(stepUp, target + (queued < rowMs ? 40 : 0) - lead));
       }
     }
     if (data.clockAdjusted) ++stats.clockAdjustments;
@@ -1412,6 +1426,7 @@
       if (on) ++receiveTurn;
       mode = on ? 'playback' : 'radio';
       captureActive = radioKnown = false;
+      lastBoardSampleAt = 0;
       holdStarted = null;
       streamProblem = transition = '';
       transitionStarted = 0;
@@ -1479,6 +1494,7 @@
         playbackSound = false;
         playbackPrimed = false;
         captureActive = radioKnown = false;
+      lastBoardSampleAt = 0;
         holdStarted = null;
         transition = '';
         transitionStarted = 0;

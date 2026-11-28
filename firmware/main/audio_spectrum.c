@@ -16,7 +16,7 @@ enum {
     ACTIVE_MS = 180,
     PAUSE_MS = 360,
     SEGMENT_CAPACITY = 32,
-    TAP_SLOT_COUNT = 320,
+    TAP_SLOT_COUNT = 512,
     TAP_SLOT_SAMPLES = 640,
     REPLY_OVERRUN = 1,
     REPLY_GAP = 2,
@@ -102,10 +102,10 @@ static unsigned priority(audio_spectrum_path_t path)
     case SPECTRUM_MQTT_SPEAKER:
     case SPECTRUM_P2P_MONITOR:
     case SPECTRUM_MQTT_MONITOR:
-        return 3;
-    case SPECTRUM_RF_SPEAKER:
     case SPECTRUM_RF_P2P:
     case SPECTRUM_RF_MQTT:
+        return 3;
+    case SPECTRUM_RF_SPEAKER:
         return 2;
     default:
         return path ? 1 : 0;
@@ -254,6 +254,11 @@ void audio_spectrum_tap(audio_spectrum_path_t path, const int16_t *pcm, size_t s
 void audio_spectrum_init(void)
 {
     s_mutex = xSemaphoreCreateMutexStatic(&s_mutex_storage);
+}
+
+bool audio_spectrum_active(void)
+{
+    return leased(now_ms());
 }
 
 static bool start_locked(void)

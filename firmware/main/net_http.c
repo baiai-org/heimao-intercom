@@ -1392,8 +1392,7 @@ static esp_err_t h_live(httpd_req_t *req)
              voice_get_bias(), voice_get_bias_base(), voice_take_block_peak(),
              voice_get_sq_gpio(), talk_left > 0 ? (long)((talk_left + 999) / 1000) : 0L,
              (unsigned long)ptt_last_talk_limit(), radio_activity_boot_id());
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
+    return send_json_200_compact(req, buf);
 }
 
 /* Separate endpoint keeps capture diagnostics out of the crowded status JSON. */
@@ -1851,7 +1850,7 @@ static esp_err_t h_status(httpd_req_t *req)
         reset_reason_name(),
         net_wifi_connected() ? "true" : "false",
         panel.ip, net_wifi_ip6(), ip6all, esc_ssid, net_wifi_state_name(),
-        sdr_local_tx_active() ? net_wifi_rssi_cached_dbm() : net_wifi_rssi_dbm(),
+        (sdr_local_tx_active() || audio_spectrum_active()) ? net_wifi_rssi_cached_dbm() : net_wifi_rssi_dbm(),
         (unsigned)wifi_disc, wifi_disc_reason, (long long)(wifi_disc_age / 1000),
         net_wifi_setup_ap_active() ? "true" : "false",
         net_wifi_ap_ip(), esc_ap_ssid,
@@ -2024,6 +2023,9 @@ static esp_err_t h_status(httpd_req_t *req)
         buf[bl] = '}';
         buf[bl + 1] = '\0';
     }
+    const int fd = httpd_req_to_sockfd(req);
+    const int nodelay = 1;
+    if (fd >= 0) { (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay)); }
     const esp_err_t result = send_json(req, buf);
     free(buf);
     return result;
