@@ -365,6 +365,12 @@ static esp_err_t apply_profile_locked(const sa818_cfg_t *cfg, bool persist, char
     ptt_control_unlock();
 #endif
     atomic_store(&s_ready, false);
+#ifdef ESP_PLATFORM
+    if (!sa818_state()->inited) {
+        ESP_LOGW(TAG, "SA818 link not initialised; re-probing before applying profile");
+        (void)sa818_bringup(NULL);
+    }
+#endif
     char reply[96];
     sa818_profile_t p = {
         .bandwidth = cfg->bandwidth, .tx_mhz = cfg->tx_mhz,

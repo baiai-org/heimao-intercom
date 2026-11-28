@@ -48,6 +48,7 @@ static bool s_ptt_tx;
 static bool s_hl_high;
 static bool s_hl_requested;
 static bool s_hl_configured;
+static bool s_safe_inited;
 static int64_t s_sa818_powered_at_us;
 static portMUX_TYPE s_rf_pad_mux = portMUX_INITIALIZER_UNLOCKED;
 static esp_err_t hl_init(void);
@@ -68,8 +69,9 @@ void board_reboot_release_holds(void)
 void board_prepare_deep_sleep_pins(void)
 {
     /* Hold safe power-down levels across the entire deep-sleep window.
-     * On ESP32-S3 GPIO0..21 are RTC GPIOs; LED_TX (GPIO42) powers down with
-     * the digital domain and turns off automatically (active HIGH -> R -> GND). */
+     * On ESP32-S3 GPIO0..21 are RTC GPIOs so individual gpio_hold_en() keeps
+     * them latched without enabling global digital-pad autohold; LED_TX (GPIO42)
+     * powers down with the digital domain and turns off automatically. */
     const uint64_t mask = (1ULL << PIN_AMP_SHDN) |
                           (1ULL << PIN_SA818_PTT) |
                           (1ULL << PIN_SA818_PD) |
@@ -97,7 +99,6 @@ void board_prepare_deep_sleep_pins(void)
     for (size_t i = 0; i < sizeof(hold_pins) / sizeof(hold_pins[0]); ++i) {
         (void)gpio_hold_en(hold_pins[i]);
     }
-    gpio_deep_sleep_hold_en();
 }
 
 esp_err_t board_safe_state_init(void)
@@ -115,24 +116,32 @@ esp_err_t board_safe_state_init(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type    = GPIO_INTR_DISABLE,
     };
-    /* Preload safe latches (amp off, PTT RX, PD still low) BEFORE releasing
-     * deep-sleep GPIO holds so there is zero output glitch on wakeup. */
+    /* Preload safe latches (amp off, PTT RX, PD high) BEFORE configuring pads
+     * and releasing deep-sleep holds. Never pulse PD low on a subsequent call
+     * (e.g. from bringup_run) because that resets SA818S mid-wakeup. */
     gpio_set_level(PIN_AMP_SHDN, 1);
     gpio_set_level(PIN_SA818_PTT, 1);
-    board_sa818_power(false);
-    gpio_set_level(PIN_LED_STATUS, 0);
-    gpio_set_level(PIN_LED_RX, 0);
+    gpio_set_level(PIN_SA818_PD, SA818_PD_POWERDOWN_ACTIVE_LOW ? 1 : 0);
+    if (!s_safe_inited) {
+        gpio_set_level(PIN_LED_STATUS, 0);
+        gpio_set_level(PIN_LED_RX, 0);
+    }
     esp_err_t err = gpio_config(&cfg);
     if (err != ESP_OK) {
-        board_reboot_release_holds();
+        if (!s_safe_inited) { board_reboot_release_holds(); }
         return err;
     }
-    board_reboot_release_holds();
+    if (!s_safe_inited) {
+        board_reboot_release_holds();
+        s_safe_inited = true;
+    }
 
     /* amplifier off, radio in receive, radio powered */
     gpio_set_level(PIN_AMP_SHDN, 1);
     gpio_set_level(PIN_SA818_PTT, 1);
-    board_sa818_power(true);
+    if (!s_sa818_powered_at_us || board_sa818_pd_level() != (SA818_PD_POWERDOWN_ACTIVE_LOW ? 1 : 0)) {
+        board_sa818_power(true);
+    }
     s_amp_on = false;
     s_ptt_tx = false;
     err = hl_init();

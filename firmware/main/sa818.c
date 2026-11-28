@@ -208,13 +208,53 @@ esp_err_t sa818_cmd(const char *cmd, char *reply, size_t reply_len, int timeout_
 
 /* ------------------------------------------------------------------ bringup */
 
+static bool probe_wiring(bool swapped, int retries)
+{
+    sa818_apply_pins(swapped);
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    for (int i = 0; i < retries; ++i) {
+        /* Wake / sync the SA818S AT parser first, especially after a full
+         * deep-sleep PD power-down where the first command can be absorbed. */
+        char hs[REPLY_MAX] = {0};
+        const bool hs_ok =
+            (sa818_cmd("AT+DMOCONNECT", hs, sizeof(hs), 300) == ESP_OK &&
+             strstr(hs, "DMOCONNECT") != NULL);
+
+        if (sa818_cmd("AT+VERSION", s_reply, sizeof(s_reply), 400) == ESP_OK &&
+            s_reply[0] != '\0') {
+            s_st.inited = true;
+            s_st.txrx_swapped = swapped;
+            strncpy(s_st.version, s_reply, sizeof(s_st.version) - 1);
+            s_st.handshake_ok = hs_ok ||
+                (sa818_cmd("AT+DMOCONNECT", hs, sizeof(hs), 400) == ESP_OK &&
+                 strstr(hs, "DMOCONNECT") != NULL);
+            ESP_LOGI(TAG, "SA818 answered on %s wiring (try %d/%d): \"%s\" handshake=%s",
+                     swapped ? "swapped" : "primary", i + 1, retries, s_reply,
+                     s_st.handshake_ok ? "yes" : "no");
+            return true;
+        }
+        if (i + 1 < retries) {
+            vTaskDelay(pdMS_TO_TICKS(250));
+        }
+    }
+    ESP_LOGW(TAG, "no reply with TX=GPIO%d RX=GPIO%d after %d tries",
+             s_tx_gpio, s_rx_gpio, retries);
+    return false;
+}
+
 esp_err_t sa818_bringup(sa818_state_t *st)
 {
     memset(&s_st, 0, sizeof(s_st));
     s_st.rssi = -1;
 
-    /* Ensure the module has settled after PD went high (e.g. cold reboot). */
-    board_sa818_wait_ready(400);
+    /* Ensure the module is powered and has settled after PD went high
+     * (after a 1 s deep-sleep power-down, SA818S can need >800 ms to wake). */
+    const int want_pd = SA818_PD_POWERDOWN_ACTIVE_LOW ? 1 : 0;
+    if (board_sa818_pd_level() != want_pd) {
+        board_sa818_power(true);
+    }
+    board_sa818_wait_ready(800);
 
     esp_err_t err = sa818_install_driver();
     if (err != ESP_OK) {
@@ -225,28 +265,14 @@ esp_err_t sa818_bringup(sa818_state_t *st)
     /* PTT must be released for the whole probe -- the radio must not key up. */
     board_ptt_assert(false);
 
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        const bool swapped = (attempt == 1);
-        sa818_apply_pins(swapped);
-        vTaskDelay(pdMS_TO_TICKS(50));
-
-        /* AT+VERSION is the cheapest command that always answers. */
-        if (sa818_cmd("AT+VERSION", s_reply, sizeof(s_reply), 400) == ESP_OK &&
-            s_reply[0] != '\0') {
-            s_st.inited = true;
-            s_st.txrx_swapped = swapped;
-            strncpy(s_st.version, s_reply, sizeof(s_st.version) - 1);
-            ESP_LOGI(TAG, "SA818 answered on attempt %d: \"%s\"", attempt + 1, s_reply);
-
-            /* Handshake is informational; a version reply already proves the link. */
-            char hs[REPLY_MAX];
-            s_st.handshake_ok =
-                (sa818_cmd("AT+DMOCONNECT", hs, sizeof(hs), 400) == ESP_OK &&
-                 strstr(hs, "DMOCONNECT") != NULL);
-            break;
+    /* Try the canonical board wiring (TX=GPIO18, RX=GPIO17) with retries across
+     * the full cold-wake window before falling back to swapped wiring. */
+    if (!probe_wiring(false, 5)) {
+        if (!probe_wiring(true, 1)) {
+            /* Never leave UART1 stranded on backwards pins when probe fails, or
+             * every subsequent submit/recovery/RSSI command goes to the wrong pin. */
+            sa818_apply_pins(false);
         }
-        ESP_LOGW(TAG, "no reply with TX=GPIO%d RX=GPIO%d",
-                 s_tx_gpio, s_rx_gpio);
     }
 
     if (st) { *st = s_st; }
@@ -342,10 +368,16 @@ void sa818_shutdown(void)
         (void)uart_wait_tx_done(SA818_UART_PORT, pdMS_TO_TICKS(100));
         (void)uart_driver_delete(SA818_UART_PORT);
     }
-    /* Release UART pins to high-Z input so ESP32 TX idle HIGH cannot
-     * back-power SA818S while PD is held low during deep-sleep reboot. */
-    (void)gpio_reset_pin(PIN_SA818_RXD);
-    (void)gpio_reset_pin(PIN_SA818_TXD);
+    /* Release UART pins to pure high-Z input (no internal pull-up) so ESP32
+     * cannot back-power SA818S while PD is held low during deep-sleep reboot. */
+    const gpio_config_t hi_z = {
+        .pin_bit_mask = (1ULL << PIN_SA818_RXD) | (1ULL << PIN_SA818_TXD),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    (void)gpio_config(&hi_z);
     if (locked) {
         xSemaphoreGive(s_uart_mutex);
     }

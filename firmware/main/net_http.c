@@ -1663,10 +1663,14 @@ static esp_err_t h_radio(httpd_req_t *req)
     const sa818_band_t band = sa818_cfg_band();
     board_sa818_power_io_t io;
     board_sa818_power_io(&io);
+    const sa818_state_t *st = sa818_state();
+    int uart_tx = -1, uart_rx = -1;
+    sa818_report_pins(&uart_tx, &uart_rx);
     snprintf(buf, sizeof(buf),
              "{\"ok\":true,\"device_id\":\"%s\",\"band\":\"%s\",\"model\":\"%s\",\"min\":%.1f,\"max\":%.1f,"
              "\"freq_grid_hz\":%d,\"freq_decimals\":4,\"tx_timeout_s\":%u,"
              "\"ready\":%s,\"compatible\":%s,\"reason\":\"%s\","
+             "\"sa818_inited\":%s,\"pd_level\":%d,\"uart_tx\":%d,\"uart_rx\":%d,"
              "\"power_applied\":%d,\"power_pending\":%s,\"power_control\":\"open_drain\","
              "\"hl_open_drain\":%s,\"hl_pull_up\":%s,\"hl_pull_down\":%s,\"hl_output\":%s,\"rf_config\":%s}",
              device_identity_id(), sa818_band_name(band), band == SA818_BAND_UHF ? "SA818S-U" :
@@ -1674,6 +1678,7 @@ static esp_err_t h_radio(httpd_req_t *req)
              (double)sa818_band_min(band), (double)sa818_band_max(band),
              SA818_FREQ_GRID_HZ, tx_timeout_seconds(),
              ready ? "true" : "false", compatible ? "true" : "false", why,
+             (st && st->inited) ? "true" : "false", board_sa818_pd_level(), uart_tx, uart_rx,
              board_sa818_high_power_get() ? 1 : 0,
              board_sa818_power_pending() ? "true" : "false",
              io.open_drain ? "true" : "false", io.pull_up ? "true" : "false",
