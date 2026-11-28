@@ -17,11 +17,38 @@
 
 static esp_err_t reply(httpd_req_t *req, cJSON *out, int status)
 {
+    const int fd = httpd_req_to_sockfd(req);
+    const int nodelay = 1;
+    if (fd >= 0) { (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay)); }
+    char *text = cJSON_PrintUnformatted(out); cJSON_Delete(out);
+    if (!text) { return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory"); }
+    if (status == 200) {
+        const size_t body_len = strlen(text);
+        char hdr[160];
+        const int hlen = snprintf(hdr, sizeof(hdr),
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n"
+            "Cache-Control: no-store\r\n\r\n", body_len);
+        if (hlen > 0 && (size_t)hlen < sizeof(hdr)) {
+            esp_err_t err = ESP_OK;
+            size_t sent = 0;
+            while (sent < (size_t)hlen) {
+                const int n = httpd_send(req, hdr + sent, (size_t)hlen - sent);
+                if (n <= 0) { err = ESP_FAIL; break; }
+                sent += (size_t)n;
+            }
+            sent = 0;
+            while (err == ESP_OK && sent < body_len) {
+                const int n = httpd_send(req, text + sent, body_len - sent);
+                if (n <= 0) { err = ESP_FAIL; break; }
+                sent += (size_t)n;
+            }
+            free(text);
+            return err;
+        }
+    }
     if (status == 400) { httpd_resp_set_status(req, "400 Bad Request"); }
     else if (status == 409) { httpd_resp_set_status(req, "409 Conflict"); }
     else if (status == 503) { httpd_resp_set_status(req, "503 Service Unavailable"); }
-    char *text = cJSON_PrintUnformatted(out); cJSON_Delete(out);
-    if (!text) { return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory"); }
     httpd_resp_set_type(req, "application/json"); httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     esp_err_t err = httpd_resp_send(req, text, HTTPD_RESP_USE_STRLEN); free(text); return err;
 }

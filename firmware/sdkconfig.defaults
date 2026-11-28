@@ -51,9 +51,11 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_LOG_COLORS=n
 
 # ---- misc -------------------------------------------------------------------
-# Optimisation level is deliberately left at the IDF default (-Og), which keeps
-# the bring-up stage debuggable.  Switch to CONFIG_COMPILER_OPTIMIZATION_PERF
-# when the audio path lands.
+# Optimize for performance (-O2) so mbedTLS handshakes, TLS record crypto,
+# lwIP and HTTP/WS audio framing run without -Og overhead.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_LWIP_TCP_WND_DEFAULT=11520
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=11520
 CONFIG_ESP_TASK_WDT_INIT=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 # Brownout: the SA818 can pull >1 A on TX and the LM4871 adds peaks, so keep the

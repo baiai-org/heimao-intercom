@@ -2829,13 +2829,14 @@ static void inject_locked(const int16_t *pcm, size_t n, bool apply_bgtx)
 }
 
 static float s_inj_frac;
+static float s_inj_lvl_ema;
 
 void voice_inject_reset(void)
 {
     ptt_control_lock();
     portENTER_CRITICAL(&s_bridge_inj_mux);
     s_bridge_inj_tail = s_bridge_inj_head;
-    s_inj_frac = 0; s_inj_primed = false;
+    s_inj_frac = 0; s_inj_lvl_ema = 0; s_inj_primed = false;
     s_inject_owner = PTT_OWNER_NONE; s_inject_token = 0;
     s_inject_tx_processed = false;
     s_last_bridge_tx_processed = false;
@@ -3290,12 +3291,16 @@ size_t voice_bridge_play(int16_t *out, size_t n)
         ptt_control_unlock(); return got;
     }
     if (network && !s_net_feeding && lvl >= 2) { s_inj_primed = true; }
-    /* A depleted ring needs a shorter cushion within the same over. Keep
-     * first audio and RF key-up on their existing timing. */
+    /* Fast re-prime after an underrun avoids a long silent hole, but keep the
+     * steady-state target at BRIDGE_PREFILL_SAMPLES (300 ms) with a deadband
+     * and gentle +-0.5% ASRC so one stall never collapses the cushion to
+     * 120 ms for the rest of the transmission. */
     const bool short_cushion = (live_network && s_net_short_cushion) || (browser && s_sdr_refill);
-    const size_t target = short_cushion ? NET_REFILL_SAMPLES : BRIDGE_PREFILL_SAMPLES;
-    if (!s_inj_primed && lvl >= target) {
+    const size_t prime_need = short_cushion ? NET_REFILL_SAMPLES : BRIDGE_PREFILL_SAMPLES;
+    const size_t target = BRIDGE_PREFILL_SAMPLES;
+    if (!s_inj_primed && lvl >= prime_need) {
         s_inj_primed = true;
+        s_inj_lvl_ema = (float)lvl;
         s_net_resume_pending = live_network && s_net_short_cushion;
         s_sdr_resume_pending = browser && s_sdr_refill;
     } else if (s_inj_primed && !browser && lvl == 0) {
@@ -3304,7 +3309,19 @@ size_t voice_bridge_play(int16_t *out, size_t n)
     }
     size_t got = 0;
     if (s_inj_primed) {
-        const float ratio = 1.0f + ((float)lvl - (float)target) / 24000.0f;
+        if (s_inj_lvl_ema <= 0.0f) { s_inj_lvl_ema = (float)lvl; }
+        else { s_inj_lvl_ema += ((float)lvl - s_inj_lvl_ema) * 0.05f; }
+        float ratio = 1.0f;
+        /* Deadband [200 ms, 375 ms] prevents jitter from triggering aggressive drain. */
+        const float low_band = 3200.0f;
+        const float high_band = 6000.0f;
+        if (s_inj_lvl_ema < low_band) {
+            ratio = 1.0f + (s_inj_lvl_ema - low_band) / 320000.0f;
+            if (ratio < 0.995f) { ratio = 0.995f; }
+        } else if (s_inj_lvl_ema > high_band) {
+            ratio = 1.0f + (s_inj_lvl_ema - high_band) / 320000.0f;
+            if (ratio > 1.005f) { ratio = 1.005f; }
+        }
         got = voice_bridge_take_resampled(out, n, ratio);
         if (got > 0) {
             s_last_bridge_tx_processed = browser && s_inject_tx_processed;

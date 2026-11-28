@@ -303,6 +303,38 @@ static void query_str(httpd_req_t *req, const char *key, char *out, size_t len)
     (void)httpd_query_key_value(qry, key, out, len);
 }
 
+static esp_err_t send_all_raw(httpd_req_t *req, const char *bytes, size_t len)
+{
+    while (len) {
+        const int n = httpd_send(req, bytes, len);
+        if (n <= 0) { return ESP_FAIL; }
+        bytes += n;
+        len -= (size_t)n;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t send_json_200_compact(httpd_req_t *req, const char *body)
+{
+    const int fd = httpd_req_to_sockfd(req);
+    const int nodelay = 1;
+    if (fd >= 0) { (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay)); }
+    const size_t body_len = strlen(body);
+    char header[160];
+    const int hlen = snprintf(header, sizeof(header),
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n"
+        "Cache-Control: no-store\r\n\r\n", body_len);
+    if (hlen <= 0 || (size_t)hlen >= sizeof(header)) { return ESP_FAIL; }
+    if ((size_t)hlen + body_len <= 768) {
+        char combined[768];
+        memcpy(combined, header, (size_t)hlen);
+        memcpy(combined + hlen, body, body_len);
+        return send_all_raw(req, combined, (size_t)hlen + body_len);
+    }
+    if (send_all_raw(req, header, (size_t)hlen) != ESP_OK) { return ESP_FAIL; }
+    return send_all_raw(req, body, body_len);
+}
+
 static esp_err_t send_json(httpd_req_t *req, const char *body)
 {
     httpd_resp_set_type(req, "application/json");
@@ -682,8 +714,7 @@ static esp_err_t h_rf_denoise(httpd_req_t *req)
         if (sizeof(reply) - used < sizeof("]}")) { return httpd_resp_send_500(req); }
         memcpy(reply + used, "]}", sizeof("]}"));
     }
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return send_json(req, reply);
+    return send_json_200_compact(req, reply);
 }
 
 static esp_err_t h_rf_denoise_script(httpd_req_t *req)
@@ -2923,7 +2954,7 @@ static esp_err_t sdr_reply(httpd_req_t *req, bool ok, uint32_t id)
     sdr_tcp_low_latency(httpd_req_to_sockfd(req));
     char reply[256 + RADIO_ACTIVITY_JSON_SIZE];
     sdr_reply_json(reply, sizeof(reply), ok, id, query_int(req, "activity", 0, NULL) == 1);
-    return send_json(req, reply);
+    return send_json_200_compact(req, reply);
 }
 
 static esp_err_t h_sdr(httpd_req_t *req)
@@ -3134,15 +3165,18 @@ static esp_err_t h_ws_sdr(httpd_req_t *req)
             sdr_note_ws_frame(f.len-8);
             if (ctx->txack) {
                 const int64_t now = esp_timer_get_time();
-                uint32_t samples;
-                if ((ctx->ack_tx != tx || now - ctx->ack_us >= 160000) &&
-                    sdr_tx_received(sid, tx, &samples)) {
-                    char reply[80];
-                    snprintf(reply, sizeof(reply), "{\"sid\":%" PRIu32 ",\"tx\":%" PRIu32 ",\"pcm\":%" PRIu32 "}",
-                             sid, tx, samples);
-                    httpd_ws_frame_t ack = {.type=HTTPD_WS_TYPE_TEXT, .final=true,
-                                           .payload=(uint8_t *)reply, .len=strlen(reply)};
-                    if ((err = httpd_ws_send_frame(req, &ack)) != ESP_OK) { return err; }
+                sdr_tx_ack_t ack;
+                if (sdr_tx_ack(sid, tx, &ack) &&
+                    (ctx->ack_tx != tx || !ack.keyed || now - ctx->ack_us >= 240000)) {
+                    char reply[176];
+                    snprintf(reply, sizeof(reply),
+                             "{\"sid\":%" PRIu32 ",\"tx\":%" PRIu32 ",\"on\":true,\"ptt\":%s,"
+                             "\"reason\":\"%s\",\"remaining_ms\":%" PRId32 ",\"pcm\":%" PRIu32 "}",
+                             sid, tx, ack.keyed ? "true" : "false",
+                             ack.reason ? ack.reason : "idle", ack.remaining_ms, ack.samples);
+                    httpd_ws_frame_t ack_frame = {.type=HTTPD_WS_TYPE_TEXT, .final=true,
+                                                  .payload=(uint8_t *)reply, .len=strlen(reply)};
+                    if ((err = httpd_ws_send_frame(req, &ack_frame)) != ESP_OK) { return err; }
                     ctx->ack_tx = tx; ctx->ack_us = now;
                 }
             }
@@ -3164,6 +3198,11 @@ static esp_err_t h_ws_sdr(httpd_req_t *req)
             ctx->activity_signature = signature;
             ctx->activity_sent_us = now;
         }
+    }
+    /* During local browser TX the RX ring is muted; avoid taking s_sdr_buf_mux
+     * on every 40 ms microphone frame. */
+    if (f.len > 1 && sdr_local_tx_active()) {
+        return ESP_OK;
     }
     /*
      * Collect up to 6 packets (174 ms) and send them as ONE WebSocket frame.
@@ -3376,11 +3415,11 @@ static esp_err_t h_sdr_tx(httpd_req_t *req)
     sdr_http_trace_t trace = {.probe = probe, .fd = fd, .offset = offset, .entered_us = entered_us};
     if (probe && fd >= 0) { trace.tls = s_sdr_tls_trace[fd % CONFIG_LWIP_MAX_SOCKETS]; }
 #endif
-    /* An incomplete retryable body should release the HTTP worker quickly.
-     * Legacy clients keep the configured socket timeout. */
+    /* Keep retryable POSTs alive through brief Wi-Fi/TLS hiccups instead of
+     * closing the keep-alive TLS session at 200 ms and forcing a new handshake. */
     struct timeval old_timeout;
     socklen_t timeout_len = sizeof(old_timeout);
-    const struct timeval pcm_timeout = {.tv_sec=0, .tv_usec=200000};
+    const struct timeval pcm_timeout = {.tv_sec=0, .tv_usec=650000};
     const bool restore_timeout = offset != SDR_TX_APPEND && fd >= 0 &&
         getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &old_timeout, &timeout_len) == 0 &&
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &pcm_timeout, sizeof(pcm_timeout)) == 0;
@@ -3388,9 +3427,9 @@ static esp_err_t h_sdr_tx(httpd_req_t *req)
     esp_err_t result = ESP_FAIL;
     bool push_more = true;
     sdr_tx_ack_t ack = {0};
-    uint8_t buf[513]; size_t carry = 0, left = (size_t)req->content_len;
+    uint8_t buf[1025]; size_t carry = 0, left = (size_t)req->content_len;
     while (left) {
-        const size_t want = left < 512 ? left : 512;
+        const size_t want = left < 1024 ? left : 1024;
         const int64_t before = timing ? esp_timer_get_time() : 0;
         const int r = httpd_req_recv(req, (char *)buf+carry, want);
         const int64_t received = timing ? esp_timer_get_time() : 0;
@@ -3706,11 +3745,11 @@ esp_err_t net_http_start(void)
      * audio that never got through.
      */
     config.keep_alive_enable       = true;
-    config.keep_alive_idle = 10;
-    config.keep_alive_interval     = 2;
+    config.keep_alive_idle = 30;
+    config.keep_alive_interval     = 3;
     config.keep_alive_count        = 3;
     config.core_id           = 0;      /* keep HTTP off Core 1 audio/Opus/denoise tasks */
-    config.task_priority     = 4;      /* strictly below real-time voice & mqtt_task(5) */
+    config.task_priority     = 6;      /* Core 0 below wifi(23)/sys_evt(20)/tiT(18), above mqtt_task(5) */
     config.stack_size        = 10240;  /* h_status JSON + the OTA/WS handlers */
     config.max_uri_handlers  = sizeof(s_routes) / sizeof(s_routes[0]) + 2;
     config.max_open_sockets  = 9;      /* a browser tab holds 2-3 with keep-alive */
@@ -3739,19 +3778,17 @@ esp_err_t net_http_start(void)
     scfg.prvtkey_len   = strlen((const char *)serverkey_pem_start) + 1;
     scfg.httpd.lru_purge_enable  = true;
     scfg.httpd.keep_alive_enable       = true;
-    scfg.httpd.keep_alive_idle = 10;
-    scfg.httpd.keep_alive_interval     = 2;
+    scfg.httpd.keep_alive_idle = 30;
+    scfg.httpd.keep_alive_interval     = 3;
     scfg.httpd.keep_alive_count        = 3;
     scfg.httpd.core_id           = 0;  /* keep HTTPS off Core 1 audio/Opus/denoise tasks */
-    scfg.httpd.task_priority     = 4;  /* strictly below real-time voice & mqtt_task(5) */
+    scfg.httpd.task_priority     = 6;  /* Core 0 below wifi(23)/sys_evt(20)/tiT(18), above mqtt_task(5) */
     scfg.httpd.stack_size        = 10240;
     scfg.httpd.max_uri_handlers  = sizeof(s_routes) / sizeof(s_routes[0]) + 2;
-    scfg.httpd.max_open_sockets  = 5;   /* Each TLS session costs internal RAM
-                                         * (way more than plain HTTP), and the
-                                         * panel needs that RAM for the PTT
-                                         * task.  The panel holds two pollers
-                                         * plus the SDR WebSocket; idle extra
-                                         * sockets are purged (lru_purge). */
+    scfg.httpd.max_open_sockets  = 8;   /* mbedTLS buffers live in PSRAM; 8 slots
+                                         * avoid 5-socket LRU thrashing when a
+                                         * browser pool, WS audio and a second
+                                         * tab/APP coexist. */
     scfg.httpd.recv_wait_timeout = 5;
     scfg.httpd.send_wait_timeout = 5;
 

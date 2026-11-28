@@ -22,6 +22,13 @@ def patched_source(raw):
     block = block.replace(needle, '        /* r11-93: not attached to HTTP yet; reclaim the completed TLS session. */\n'
                          '        esp_tls_server_session_delete(tls);\n' + needle)
     text = text[:start] + block + text[end:]
+    for unused_ev in (
+        '    } else {\n        http_dispatch_event_to_event_loop(HTTPS_SERVER_EVENT_ON_DATA, &ret, sizeof(int));\n    }',
+        '    } else {\n        http_dispatch_event_to_event_loop(HTTPS_SERVER_EVENT_SENT_DATA, NULL, 0);\n    }',
+    ):
+        if text.count(unused_ev) != 1:
+            raise ValueError(f'Unexpected HTTPS data event site: {unused_ev!r}')
+        text = text.replace(unused_ev, '    }')
     handshake = '    int ret = esp_tls_server_session_create(global_ctx->tls_cfg, sockfd, tls);'
     if text.count(handshake) != 1:
         raise ValueError('Unexpected TLS handshake site')

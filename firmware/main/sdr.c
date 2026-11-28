@@ -31,7 +31,7 @@ static const char *TAG = "sdr";
 #define SDR_PKT_SAMPLES     AUDIO_PKT_SAMPLES /* one 20 ms stream packet */
 #define SDR_PKT_MS          AUDIO_PKT_MS
 #define SDR_RX_RING_SAMPLES (AUDIO_SAMPLE_RATE_HZ * 3)
-#define SDR_TX_RING_SAMPLES 8192
+#define SDR_TX_RING_SAMPLES 16384
 #define SDR_TX_STALL_MS     2000    /* silence after the first PCM block */
 #define SDR_NO_PCM_GRACE_MS 3000    /* PTT keyed but no PCM yet (mic/ACK slow) */
 #define SDR_WS_STALE_MS     6000
@@ -364,14 +364,22 @@ bool sdr_tx_ack(uint32_t sid, uint32_t tx, sdr_tx_ack_t *ack)
     xSemaphoreTake(s_key, portMAX_DELAY);
     const bool ok = session_locked(sid) && tx == s_tx_id;
     if (ok) {
+        const int64_t left = s_ptt_hold ?
+            ptt_speech_deadline_us(PTT_OWNER_SDR, s_tx_id) - esp_timer_get_time() : 0;
         *ack = (sdr_tx_ack_t){
             .samples = s_tx_received_samples,
             .keyed = s_ptt_hold,
+            .remaining_ms = s_ptt_hold && left > 0 ? (int32_t)((left + 999) / 1000) : 0,
             .reason = s_end_reason,
         };
     }
     xSemaphoreGive(s_key);
     return ok;
+}
+
+bool sdr_local_tx_active(void)
+{
+    return s_ptt_hold || s_releasing;
 }
 
 bool sdr_tx_received(uint32_t sid, uint32_t tx, uint32_t *samples)
@@ -572,34 +580,43 @@ static void sdr_process_tx_pcm(int16_t *pcm, size_t n)
 
 static void sdr_tx_drain_locked(int16_t *pcm)
 {
-    if (s_tx_head != s_tx_ready) {
-        const size_t n = tx_ring_read(s_tx_ready, s_tx_head - s_tx_ready, pcm);
-        sdr_process_tx_pcm(pcm, n);
-        tx_ring_write(s_tx_ready, pcm, n);
-        s_tx_ready += n;
-        ++s_tx_pkts;
-        s_tx_samples += (uint32_t)n;
-        s_tx_routed_samples += (uint32_t)n;
-    } else if (s_ptt_hold && !tx_level_locked()) { ++s_tx_dry; }
-    if (s_rf_tx && s_tx_ready != s_tx_rf_read && voice_bridge_level() <= 7000) {
-        const size_t n = tx_ring_read(s_tx_rf_read, s_tx_ready - s_tx_rf_read, pcm);
-        voice_sdr_inject_processed(s_tx_id, pcm, n);
-        s_tx_rf_read += n;
-        s_tx_rf_submitted += (uint32_t)n;
-    }
-    if (s_net_tx && s_tx_ready != s_tx_net_read) {
-        const int64_t deadline = ptt_release_deadline_us(PTT_OWNER_SDR, s_tx_id);
-        const size_t pending = s_tx_ready - s_tx_net_read;
-        const size_t take = pending < SDR_PKT_SAMPLES ? pending : SDR_PKT_SAMPLES;
-        if (netcom_tx_room(take, false, deadline)) {
-            const size_t n = tx_ring_read(s_tx_net_read, pending, pcm);
-            if (netcom_tx_sample_until(pcm, n, false, deadline)) {
-                audio_spectrum_tap(netcom_mode() == NETCOM_MODE_NETP2P ?
-                    SPECTRUM_REMOTE_P2P : SPECTRUM_REMOTE_MQTT, pcm, n);
-                s_tx_net_read += n;
-                s_tx_net_submitted += (uint32_t)n;
+    /* Drain up to one 120 ms HTTP batch (6 x 20 ms) per 5 ms tick so multi-frame
+     * bursts reach the Opus/RF queues promptly instead of stretching over 30 ms. */
+    for (int burst = 0; burst < 6; ++burst) {
+        bool progressed = false;
+        if (s_tx_head != s_tx_ready) {
+            const size_t n = tx_ring_read(s_tx_ready, s_tx_head - s_tx_ready, pcm);
+            sdr_process_tx_pcm(pcm, n);
+            tx_ring_write(s_tx_ready, pcm, n);
+            s_tx_ready += n;
+            ++s_tx_pkts;
+            s_tx_samples += (uint32_t)n;
+            s_tx_routed_samples += (uint32_t)n;
+            progressed = true;
+        } else if (burst == 0 && s_ptt_hold && !tx_level_locked()) { ++s_tx_dry; }
+        if (s_rf_tx && s_tx_ready != s_tx_rf_read && voice_bridge_level() <= 7000) {
+            const size_t n = tx_ring_read(s_tx_rf_read, s_tx_ready - s_tx_rf_read, pcm);
+            voice_sdr_inject_processed(s_tx_id, pcm, n);
+            s_tx_rf_read += n;
+            s_tx_rf_submitted += (uint32_t)n;
+            progressed = true;
+        }
+        if (s_net_tx && s_tx_ready != s_tx_net_read) {
+            const int64_t deadline = ptt_release_deadline_us(PTT_OWNER_SDR, s_tx_id);
+            const size_t pending = s_tx_ready - s_tx_net_read;
+            const size_t take = pending < SDR_PKT_SAMPLES ? pending : SDR_PKT_SAMPLES;
+            if (netcom_tx_room(take, false, deadline)) {
+                const size_t n = tx_ring_read(s_tx_net_read, pending, pcm);
+                if (netcom_tx_sample_until(pcm, n, false, deadline)) {
+                    audio_spectrum_tap(netcom_mode() == NETCOM_MODE_NETP2P ?
+                        SPECTRUM_REMOTE_P2P : SPECTRUM_REMOTE_MQTT, pcm, n);
+                    s_tx_net_read += n;
+                    s_tx_net_submitted += (uint32_t)n;
+                    progressed = true;
+                }
             }
         }
+        if (!progressed) { break; }
     }
 }
 

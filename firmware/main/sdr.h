@@ -67,10 +67,12 @@ bool sdr_tx_received(uint32_t sid, uint32_t tx, uint32_t *samples);
 typedef struct {
     uint32_t samples;
     bool keyed;
+    int32_t remaining_ms;
     const char *reason;
 } sdr_tx_ack_t;
 /* The sample watermark and key state belong to the same session and press. */
 bool sdr_tx_ack(uint32_t sid, uint32_t tx, sdr_tx_ack_t *ack);
+bool sdr_local_tx_active(void);
 
 /* RF-audio tap, called from the monitor task once per output block.
  * `enabled` is false for audio that must not leave the board (module squelch

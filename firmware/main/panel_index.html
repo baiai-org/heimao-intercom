@@ -3609,9 +3609,9 @@ function setPttLabel(el, text) {
 }
 
 /* PCM16 LE, mono. All durations are derived from the board's sample rate. */
-const SDR_HTTP_RECOVERY_MS = 1100;
-const SDR_HTTP_FIRST_POST_MS = 300;
-const SDR_HTTP_RETRY_POST_MS = 750;
+const SDR_HTTP_RECOVERY_MS = 1800;
+const SDR_HTTP_FIRST_POST_MS = 700;
+const SDR_HTTP_RETRY_POST_MS = 900;
 const SDR_HTTP_DRAIN_MS = SDR_HTTP_FIRST_POST_MS + SDR_HTTP_RETRY_POST_MS + 350;
 const SDR = {
   on: false, ws: null, http: false, ctx: null, sp: null, worklet: null,
@@ -3630,6 +3630,9 @@ const SDR = {
   sid: 0, activeTx: 0, txId: 0, stateRun: 0,
   client: Math.floor(Math.random()*4294967294)+1,
 };
+/* Expose on window so external panel modules (rf_denoise.js, maintenance.js,
+ * eq_presets.js) reliably see window.SDR?.ptt and pause background polling. */
+window.SDR = SDR;
 
 function sdrBadge(txt, cls) {
   $('sdrBadge').textContent = txt;
@@ -4165,7 +4168,14 @@ function sdrConnect(probe = false) {
         if (pending && pending.ws === ws && reply.id === pending.id &&
             reply.sid === pending.sid && reply.tx === pending.tx) {
           if (reply.ok !== true) sdrFinishAck(new Error(reply.reason || '手台端拒绝键控'));
-          else sdrFinishAck(null, reply.ptt === pending.on);
+          else {
+            if (pending.on && Number.isFinite(reply.remaining_ms)) {
+              SDR.txDeadline = performance.now() + reply.remaining_ms;
+            }
+            sdrFinishAck(null, reply.ptt === pending.on);
+          }
+        } else if (reply.on !== undefined && reply.ptt !== undefined) {
+          sdrApplyState(reply, SDR.sid);
         }
       } catch (err) {}
     }
@@ -4294,8 +4304,11 @@ function sdrApplyState(reply, sid = SDR.sid) {
   } else if (SDR.keyed && reply.tx === SDR.activeTx && reply.ptt === true) {
     sdrAcceptTxAck(sid, reply.tx, reply.pcm);
     clearTimeout(SDR.stateDeadline); SDR.stateDeadline = null;
-    if (!SDR.txFlush && Number.isFinite(reply.remaining_ms)) {
-      setPttLabel($('sdrPtt'), '■ 发射中 · 剩余 ' + Math.ceil(reply.remaining_ms / 1000) + ' 秒');
+    if (Number.isFinite(reply.remaining_ms)) {
+      SDR.txDeadline = performance.now() + reply.remaining_ms;
+      if (!SDR.txFlush) {
+        setPttLabel($('sdrPtt'), '■ 发射中 · 剩余 ' + Math.ceil(reply.remaining_ms / 1000) + ' 秒');
+      }
     }
   }
 }
@@ -4307,9 +4320,21 @@ function sdrStateStart() {
       // The PCM POST already acknowledges this exact over. Keep the single
       // HTTPS worker free for audio uploads and any replacement connection.
       if (SDR.keyed && !SDR.txDrainDeadline &&
-          performance.now() - Math.max(SDR.txOpenedAt, SDR.txConfirmedAt) > 1500) {
+          performance.now() - Math.max(SDR.txOpenedAt, SDR.txConfirmedAt) > 2000) {
         sdrAbortAudio('HTTP 收音确认超时');
       } else if (SDR.keyed && !SDR.txFlush && SDR.txDeadline) {
+        const left = Math.max(0, Math.ceil((SDR.txDeadline - performance.now()) / 1000));
+        setPttLabel($('sdrPtt'), '■ 发射中 · 剩余 ' + left + ' 秒');
+      }
+      setTimeout(poll, 500);
+      return;
+    }
+    if (!SDR.http && SDR.ptt && SDR.ws?.readyState === 1 &&
+        performance.now() - Math.max(SDR.txOpenedAt, SDR.txConfirmedAt) < 1200) {
+      // In-band WSS txack carries pcm + ptt + remaining_ms over the existing
+      // audio socket. Avoid opening/contending on a second HTTPS socket while
+      // transmitting; only fall back to /api/sdr_state if WSS goes quiet.
+      if (SDR.keyed && !SDR.txFlush && SDR.txDeadline) {
         const left = Math.max(0, Math.ceil((SDR.txDeadline - performance.now()) / 1000));
         setPttLabel($('sdrPtt'), '■ 发射中 · 剩余 ' + left + ' 秒');
       }
@@ -4328,16 +4353,16 @@ function sdrStateStart() {
     };
     let delay = (!SDR.http && !SDR.ptt && SDR.ws?.readyState === 1) ? 2000 : 500;
     try {
-      const reply = await sdrRequest('/api/sdr_state?sid=' + sid, {}, 'state', 500);
+      const reply = await sdrRequest('/api/sdr_state?sid=' + sid, {}, 'state', 1200);
       if (activePoll() && epoch === SDR.txEpoch) sdrApplyState(reply, sid);
     }
     catch (e) {
       if (activeTx() && SDR.keyed) {
-        if (performance.now() - SDR.txConfirmedAt >= 500) stopUnconfirmed();
-        else if (SDR.stateDeadline === null) SDR.stateDeadline = setTimeout(stopUnconfirmed, 500);
+        if (performance.now() - SDR.txConfirmedAt >= 1200) stopUnconfirmed();
+        else if (SDR.stateDeadline === null) SDR.stateDeadline = setTimeout(stopUnconfirmed, 600);
       }
     }
-    if (SDR.stateDeadline !== null) delay = 100;
+    if (SDR.stateDeadline !== null) delay = 250;
     if (activePoll()) setTimeout(poll, delay);
   };
   poll();

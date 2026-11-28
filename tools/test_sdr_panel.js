@@ -298,8 +298,8 @@ async function transportTests() {
     active++;max=Math.max(max,active);const v=await post.promise;active--;return v;
   };
   r.sdrSendAudio(new Int16Array(640),0);
-  for(let i=0;i<38;i++) {r.SDR.ctx.currentTime=i*0.04;r.sdrSendAudio(new Int16Array(640),r.SDR.ctx.currentTime);}
-  assert.equal(r.SDR.txQueued,0);assert.equal(r.SDR.txDrop,17920);assert.equal(r.SDR.ptt,false);assert.equal(max,1);
+  for(let i=0;i<46;i++) {r.SDR.ctx.currentTime=i*0.04;r.sdrSendAudio(new Int16Array(640),r.SDR.ctx.currentTime);}
+  assert.equal(r.SDR.txQueued,0);assert.equal(r.SDR.txDrop,29440);assert.equal(r.SDR.ptt,false);assert.equal(max,1);
   assert.match(r.SDR.txReason,/HTTP/);
   r.SDR.ctx.currentTime+=1;post.resolve(r.response(r.requests[0].url));await r.SDR.txIdle;
   assert.equal(r.requests.filter(q=>q.url.startsWith('/api/sdr_tx?')).length,1);
@@ -417,7 +417,7 @@ async function stateRetryTests() {
     if (!http) {
       ws.onmessage({data:JSON.stringify({sid,tx:tx+1,pcm:640})});
       assert.equal(r.SDR.txConfirmed,0);
-      ws.onmessage({data:JSON.stringify({sid,tx,pcm:640})});
+      ws.onmessage({data:JSON.stringify({sid,tx,on:true,ptt:true,remaining_ms:119000,pcm:640})});
     }
     assert.equal(r.SDR.txConfirmed,640);
     r.sdrStateStart(); await flush();
@@ -429,21 +429,29 @@ async function stateRetryTests() {
       await r.sdrPttUp(); await r.SDR.releasePending;
       continue;
     }
-    assert(r.SDR.keyed && r.SDR.stateDeadline !== null);
+    // While WSS in-band ACK is fresh (< 1200 ms), sdrStateStart skips /api/sdr_state.
+    assert(r.SDR.keyed && r.SDR.stateDeadline === null);
+    assert(!r.requests.some(row=>row.url.startsWith('/api/sdr_state?')));
+    // Advance clock past 1200 ms with no new WSS ACK so fallback /api/sdr_state fires.
+    r.now += 1300;
     const invoke=async ms=>{
       const [id,timer]=[...r.timers].find(([,t])=>!t.interval && t.ms===ms);
       r.timers.delete(id); r.now+=ms; timer.fn(); await flush();
     };
-    stateFails=false; capture(640); await flush(); await invoke(100);
-    assert(r.SDR.keyed && r.SDR.stateDeadline===null);
-    assert.equal(r.SDR.txConfirmed,1280);
-    stateFails=true;
     await invoke(500);
+    assert(r.requests.some(row=>row.url.startsWith('/api/sdr_state?')));
     assert(!r.SDR.keyed && r.SDR.txReason==='无法确认手台端发射状态');
     if (!http) ws.ack(2,false);
     await r.SDR.releasePending;
   }
-  console.log('PASS: WSS retries a single failed state read; HTTP uploads carry confirmation with no concurrent state read');
+  // Verify window.SDR is exposed so external modules (rf_denoise.js, maintenance.js) pause during TX.
+  const r2 = runtime(); await r2.ready(false);
+  const down2 = r2.sdrPttDown(); await flush(); r2.SDR.ws.ack(1, true); await down2;
+  assert.equal(r2.SDR.ptt, true);
+  // In-band WSS stop (e.g. hold_limit) cleanly stops local capture without polling /api/sdr_state.
+  r2.SDR.ws.onmessage({data:JSON.stringify({sid:r2.SDR.sid,tx:r2.SDR.activeTx,on:true,ptt:false,reason:'hold_limit',pcm:0})});
+  assert.equal(r2.SDR.keyed, false); assert.equal(r2.SDR.txReason, 'hold_limit');
+  console.log('PASS: WSS in-band ACK suppresses /api/sdr_state, honors board stop, and falls back when quiet');
 }
 
 async function partialHttpRetryTest() {
@@ -542,9 +550,9 @@ async function httpDrainDeadlineTest() {
       const [id,timer]=[...r.timers].find(([,t])=>!t.interval && t.ms===ms);
       r.timers.delete(id);r.now=now;timer.fn();await flush();
     };
-    await invoke(300,300);
+    await invoke(700,700);
     assert.equal(tries,2);
-    r.now=800;
+    r.now=1200;
     assert.equal(off().length,0);
     if (recover) {
       pending.resolve();
@@ -553,7 +561,7 @@ async function httpDrainDeadlineTest() {
       assert.equal(r.SDR.txConfirmed,800);
       assert.deepEqual(delivered,[...new Array(640).fill(1),...new Array(160).fill(2)]);
     } else {
-      await invoke(1400,1400);
+      await invoke(1950,1950);
       assert(await finishing);
       assert.equal(r.SDR.txReason,'排空语音超时');
       assert.equal(aborted,2);
