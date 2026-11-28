@@ -47,6 +47,10 @@ typedef struct {
  * Never transmits: PTT stays released throughout. */
 esp_err_t sa818_bringup(sa818_state_t *st);
 
+/* Drain pending AT commands, uninstall UART1 and float TX/RX pads so ESP32
+ * cannot back-power the radio module while PD is held low during reboot. */
+void sa818_shutdown(void);
+
 /* Send one AT command and collect the reply.  `cmd` is written verbatim;
  * CR LF is appended automatically.  Returns ESP_OK when bytes came back. */
 esp_err_t sa818_cmd(const char *cmd, char *reply, size_t reply_len, int timeout_ms);

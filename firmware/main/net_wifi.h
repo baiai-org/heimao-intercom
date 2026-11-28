@@ -23,6 +23,9 @@
  * Existing radio and network-voice business does not depend on an App session. */
 esp_err_t net_wifi_start(void);
 
+/* Cleanly stop mDNS/AP/STA and deinit Wi-Fi before a cold reboot. */
+void net_wifi_shutdown(void);
+
 /* Schedule a debug-only Wi-Fi radio stop for this boot.  Credentials are not
  * changed; a reboot starts Wi-Fi normally again. */
 esp_err_t net_wifi_debug_radio_off_schedule(void);

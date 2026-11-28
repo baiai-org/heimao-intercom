@@ -21,6 +21,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_psram.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "hal/gpio_ll.h"
@@ -47,10 +48,57 @@ static bool s_ptt_tx;
 static bool s_hl_high;
 static bool s_hl_requested;
 static bool s_hl_configured;
+static int64_t s_sa818_powered_at_us;
 static portMUX_TYPE s_rf_pad_mux = portMUX_INITIALIZER_UNLOCKED;
 static esp_err_t hl_init(void);
 
 /* ------------------------------------------------------------------ safety */
+
+void board_reboot_release_holds(void)
+{
+    static const gpio_num_t held[] = {
+        PIN_AMP_SHDN, PIN_SA818_PTT, PIN_SA818_PD, PIN_LED_STATUS, PIN_LED_RX,
+    };
+    for (size_t i = 0; i < sizeof(held) / sizeof(held[0]); ++i) {
+        (void)gpio_hold_dis(held[i]);
+    }
+    gpio_deep_sleep_hold_dis();
+}
+
+void board_prepare_deep_sleep_pins(void)
+{
+    /* Hold safe power-down levels across the entire deep-sleep window.
+     * On ESP32-S3 GPIO0..21 are RTC GPIOs; LED_TX (GPIO42) powers down with
+     * the digital domain and turns off automatically (active HIGH -> R -> GND). */
+    const uint64_t mask = (1ULL << PIN_AMP_SHDN) |
+                          (1ULL << PIN_SA818_PTT) |
+                          (1ULL << PIN_SA818_PD) |
+                          (1ULL << PIN_LED_STATUS) |
+                          (1ULL << PIN_LED_RX) |
+                          (1ULL << PIN_LED_TX);
+    gpio_config_t cfg = {
+        .pin_bit_mask = mask,
+        .mode         = GPIO_MODE_INPUT_OUTPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    (void)gpio_config(&cfg);
+    gpio_set_level(PIN_AMP_SHDN, 1);
+    gpio_set_level(PIN_SA818_PTT, 1);
+    board_sa818_power(false);
+    gpio_set_level(PIN_LED_STATUS, 0);
+    gpio_set_level(PIN_LED_RX, 0);
+    gpio_set_level(PIN_LED_TX, 0);
+
+    static const gpio_num_t hold_pins[] = {
+        PIN_AMP_SHDN, PIN_SA818_PTT, PIN_SA818_PD, PIN_LED_STATUS, PIN_LED_RX,
+    };
+    for (size_t i = 0; i < sizeof(hold_pins) / sizeof(hold_pins[0]); ++i) {
+        (void)gpio_hold_en(hold_pins[i]);
+    }
+    gpio_deep_sleep_hold_en();
+}
 
 esp_err_t board_safe_state_init(void)
 {
@@ -67,14 +115,19 @@ esp_err_t board_safe_state_init(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type    = GPIO_INTR_DISABLE,
     };
-    /* Preload safe latches before enabling output drivers. */
+    /* Preload safe latches (amp off, PTT RX, PD still low) BEFORE releasing
+     * deep-sleep GPIO holds so there is zero output glitch on wakeup. */
     gpio_set_level(PIN_AMP_SHDN, 1);
     gpio_set_level(PIN_SA818_PTT, 1);
-    gpio_set_level(PIN_SA818_PD, 1);
+    board_sa818_power(false);
+    gpio_set_level(PIN_LED_STATUS, 0);
+    gpio_set_level(PIN_LED_RX, 0);
     esp_err_t err = gpio_config(&cfg);
     if (err != ESP_OK) {
+        board_reboot_release_holds();
         return err;
     }
+    board_reboot_release_holds();
 
     /* amplifier off, radio in receive, radio powered */
     gpio_set_level(PIN_AMP_SHDN, 1);
@@ -206,6 +259,18 @@ void board_sa818_power(bool on)
 #else
     gpio_set_level(PIN_SA818_PD, on ? 0 : 1);
 #endif
+    s_sa818_powered_at_us = on ? esp_timer_get_time() : 0;
+}
+
+void board_sa818_wait_ready(int min_ms)
+{
+    if (min_ms <= 0 || !s_sa818_powered_at_us) {
+        return;
+    }
+    const int64_t elapsed_ms = (esp_timer_get_time() - s_sa818_powered_at_us) / 1000;
+    if (elapsed_ms < min_ms) {
+        vTaskDelay(pdMS_TO_TICKS((uint32_t)(min_ms - elapsed_ms)));
+    }
 }
 
 /* --------------------------------------------------- SA818 RF power level */
@@ -313,6 +378,64 @@ esp_err_t board_i2c_close(void)
     return err;
 }
 
+/* If a prior reset interrupted an I2C transaction mid-byte, a slave (ES8311)
+ * can hold SDA low indefinitely. Clock out up to 9 SCL pulses open-drain plus
+ * a clean STOP so the slave releases the bus without requiring a power cycle. */
+static void i2c_bus_recover_if_stuck(int scl_gpio, int sda_gpio)
+{
+    gpio_config_t in_cfg = {
+        .pin_bit_mask = (1ULL << scl_gpio) | (1ULL << sda_gpio),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&in_cfg) != ESP_OK) {
+        return;
+    }
+    esp_rom_delay_us(200);
+    if (gpio_get_level((gpio_num_t)sda_gpio) != 0) {
+        return;
+    }
+
+    ESP_LOGW(TAG, "I2C SDA (GPIO%d) stuck low before open; pulsing 9 SCL clocks on GPIO%d",
+             sda_gpio, scl_gpio);
+    gpio_set_level((gpio_num_t)scl_gpio, 1);
+    gpio_set_level((gpio_num_t)sda_gpio, 1);
+    gpio_config_t od_cfg = {
+        .pin_bit_mask = (1ULL << scl_gpio) | (1ULL << sda_gpio),
+        .mode         = GPIO_MODE_INPUT_OUTPUT_OD,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&od_cfg) != ESP_OK) {
+        return;
+    }
+    for (int i = 0; i < 9; ++i) {
+        gpio_set_level((gpio_num_t)scl_gpio, 0);
+        esp_rom_delay_us(15);
+        gpio_set_level((gpio_num_t)scl_gpio, 1);
+        esp_rom_delay_us(15);
+        if (gpio_get_level((gpio_num_t)sda_gpio) != 0) {
+            break;
+        }
+    }
+    /* Emit STOP: SDA low while SCL low -> SCL high -> SDA high. */
+    gpio_set_level((gpio_num_t)scl_gpio, 0);
+    esp_rom_delay_us(15);
+    gpio_set_level((gpio_num_t)sda_gpio, 0);
+    esp_rom_delay_us(15);
+    gpio_set_level((gpio_num_t)scl_gpio, 1);
+    esp_rom_delay_us(15);
+    gpio_set_level((gpio_num_t)sda_gpio, 1);
+    esp_rom_delay_us(50);
+
+    ESP_LOGI(TAG, "I2C recovery done: SCL=%d SDA=%d",
+             gpio_get_level((gpio_num_t)scl_gpio),
+             gpio_get_level((gpio_num_t)sda_gpio));
+}
+
 esp_err_t board_i2c_open(int scl_gpio, int sda_gpio, uint32_t freq_hz)
 {
     if (s_i2c_bus && s_i2c_dev_count > 0) {
@@ -328,6 +451,7 @@ esp_err_t board_i2c_open(int scl_gpio, int sda_gpio, uint32_t freq_hz)
     if (s_i2c_bus) {
         board_i2c_close();
     }
+    i2c_bus_recover_if_stuck(scl_gpio, sda_gpio);
     i2c_master_bus_config_t cfg = {
         .i2c_port          = I2C_NUM_0,
         .sda_io_num        = sda_gpio,

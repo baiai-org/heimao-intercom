@@ -213,6 +213,9 @@ esp_err_t sa818_bringup(sa818_state_t *st)
     memset(&s_st, 0, sizeof(s_st));
     s_st.rssi = -1;
 
+    /* Ensure the module has settled after PD went high (e.g. cold reboot). */
+    board_sa818_wait_ready(400);
+
     esp_err_t err = sa818_install_driver();
     if (err != ESP_OK) {
         if (st) { *st = s_st; }
@@ -327,3 +330,23 @@ esp_err_t sa818_read_rssi(int *rssi_out)
 }
 
 const sa818_state_t *sa818_state(void) { return &s_st; }
+
+void sa818_shutdown(void)
+{
+    const bool locked = s_uart_mutex &&
+        xSemaphoreTake(s_uart_mutex, pdMS_TO_TICKS(500)) == pdTRUE;
+    if (s_driver_installed) {
+        s_driver_installed = false;
+        s_st.inited = false;
+        s_pins_set = false;
+        (void)uart_wait_tx_done(SA818_UART_PORT, pdMS_TO_TICKS(100));
+        (void)uart_driver_delete(SA818_UART_PORT);
+    }
+    /* Release UART pins to high-Z input so ESP32 TX idle HIGH cannot
+     * back-power SA818S while PD is held low during deep-sleep reboot. */
+    (void)gpio_reset_pin(PIN_SA818_RXD);
+    (void)gpio_reset_pin(PIN_SA818_TXD);
+    if (locked) {
+        xSemaphoreGive(s_uart_mutex);
+    }
+}

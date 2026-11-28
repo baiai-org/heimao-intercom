@@ -8,6 +8,8 @@ void device_maintenance_config(maintenance_config_t *out);
 esp_err_t device_maintenance_set(const maintenance_config_t *cfg, uint32_t expected);
 esp_err_t device_maintenance_cleanup(void);
 esp_err_t device_maintenance_reboot(void);
+void device_maintenance_ota_reboot(void);
+void device_maintenance_reboot_immediate(void);
 esp_err_t device_maintenance_factory_reset(void);
 bool device_maintenance_reboot_pending(void);
 bool device_maintenance_writing(void);

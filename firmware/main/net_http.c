@@ -2873,11 +2873,10 @@ static esp_err_t h_ota(httpd_req_t *req)
         ESP_LOGE(TAG, "OTA set boot: %s", esp_err_to_name(err));
         return send_result(req, false, "cannot set boot partition");
     }
-    ESP_LOGW(TAG, "OTA: %u bytes -> '%s', rebooting", (unsigned)wrote,
+    ESP_LOGW(TAG, "OTA: %u bytes -> '%s', scheduling cold reboot", (unsigned)wrote,
              part->label);
+    device_maintenance_ota_reboot();
     send_result(req, true, NULL);       /* answer before the socket goes away */
-    vTaskDelay(pdMS_TO_TICKS(1200));
-    esp_restart();
     return ESP_OK;
 }
 
@@ -3829,4 +3828,19 @@ esp_err_t net_http_start(void)
     ESP_LOGI(TAG, "panel ready: http://<ip>/ and https://<ip>/ (build %s)",
              app ? app->version : "?");
     return ESP_OK;
+}
+
+void net_http_shutdown(void)
+{
+    if (s_tls_handle) {
+        httpd_handle_t tls = s_tls_handle;
+        s_tls_handle = NULL;
+        s_https_ready = false;
+        (void)httpd_ssl_stop(tls);
+    }
+    if (s_plain_handle) {
+        httpd_handle_t plain = s_plain_handle;
+        s_plain_handle = NULL;
+        (void)httpd_stop(plain);
+    }
 }

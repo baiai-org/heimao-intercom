@@ -20,4 +20,5 @@
 /* Starts the HTTP server.  Safe to call when WiFi is down -- the sockets exist
  * but have no address until the station connects. */
 esp_err_t net_http_start(void);
+void net_http_shutdown(void);
 size_t net_http_cleanup_idle(void);

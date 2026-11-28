@@ -118,14 +118,26 @@ int main(void){
 SERVICE_ENV=r'''
 #define RTC_NOINIT_ATTR
 #define ESP_RST_SW 3
+#define ESP_RST_DEEPSLEEP 8
+#define ESP_PD_DOMAIN_RTC_SLOW_MEM 1
+#define ESP_PD_OPTION_ON 1
+#define ESP_LOGW(...) ((void)0)
+typedef int esp_reset_reason_t;
 #define PTT_IDLE 0
 #define PTT_OWNER_NONE 0
 #define VOICE_TALK 2
 #define pdMS_TO_TICKS(x) (x)
 static int64_t clock_ms, wall_utc, last_slot_saved, pending_slot;
 static bool station_busy, storing, lock_available=true, preparing_fails, boot_held;
+static bool sleep_timer_fails;
+static int sim_reset_reason;
 static bool board_boot_button_pressed(void) {return boot_held;}
-static int boots, latches, clean_calls, flushes, prepared, rf_off;
+static int boots, deep_sleeps, soft_restarts, latches, clean_calls, flushes, prepared, rf_off;
+static int netcom_pauses, codec_shutdowns, i2s_disables, adc_releases, sa818_shutdowns;
+static int http_shutdowns, wifi_shutdowns, sleep_pin_holds, hold_releases, rtc_mem_keeps;
+static uint64_t last_sleep_us;
+static int shutdown_seq;
+static int seq_netcom, seq_codec, seq_i2s, seq_sa818, seq_http, seq_wifi, seq_hold, seq_sleep;
 maintenance_clock_t maintenance_clock_get(void) {
     return (maintenance_clock_t){.utc=wall_utc,.state=wall_utc?"synced":"waiting"};
 }
@@ -148,16 +160,33 @@ static int maintenance_commit(int h) {
     return result;
 }
 static void netcom_apply_pending_broker(void) {}
+static int netcom_update_pause(void) { ++netcom_pauses; seq_netcom = ++shutdown_seq; return ESP_OK; }
 #define nvs_get_blob maintenance_get_blob
 #define nvs_commit maintenance_commit
 static int factory_reset_prepare(void) { ++prepared;return preparing_fails?77:ESP_OK; }
 static void vTaskDelay(int delay) { assert(delay==50); }
 static void board_sa818_power(bool on) { assert(!on && latches>rf_off);++rf_off; }
+static void audio_codec_shutdown(void) { ++codec_shutdowns; seq_codec = ++shutdown_seq; }
+static int audio_i2s_set_enabled(bool on) { assert(!on); ++i2s_disables; seq_i2s = ++shutdown_seq; return ESP_OK; }
+static int board_adc_release(void) { ++adc_releases; return ESP_OK; }
+static void sa818_shutdown(void) { ++sa818_shutdowns; seq_sa818 = ++shutdown_seq; }
+static void net_http_shutdown(void) { ++http_shutdowns; seq_http = ++shutdown_seq; }
+static void net_wifi_shutdown(void) { ++wifi_shutdowns; seq_wifi = ++shutdown_seq; }
+static void board_prepare_deep_sleep_pins(void) { ++sleep_pin_holds; seq_hold = ++shutdown_seq; }
+static void board_reboot_release_holds(void) { ++hold_releases; }
+static int esp_sleep_pd_config(int domain, int option) {
+    assert(domain == ESP_PD_DOMAIN_RTC_SLOW_MEM && option == ESP_PD_OPTION_ON);
+    ++rtc_mem_keeps; return ESP_OK;
+}
+static int esp_sleep_enable_timer_wakeup(uint64_t us) {
+    last_sleep_us = us; return sleep_timer_fails ? 99 : ESP_OK;
+}
+static void esp_deep_sleep_start(void) { ++deep_sleeps; ++boots; seq_sleep = ++shutdown_seq; }
 
 static int64_t recent_activity_us;
 static int64_t ptt_last_activity_us(void){return recent_activity_us;}
 static int64_t esp_timer_get_time(void){return clock_ms*1000;}
-static int esp_reset_reason(void){return 0;}
+static esp_reset_reason_t esp_reset_reason(void){return sim_reset_reason;}
 static bool app_control_generation_begin(unsigned g){(void)g;return lock_available;}
 static void app_control_end(void){}
 static int ptt_get_state(void){return station_busy?1:0;}
@@ -185,7 +214,7 @@ static void ptt_prepare_reboot(void){++latches;station_busy=false;}
 static int sdr_set_enabled(bool e){assert(!e);return 0;}
 static int voice_stop(void){return 0;}
 static void board_amp_enable(bool e){assert(!e);}
-static void esp_restart(void){++boots;}
+static void esp_restart(void){++soft_restarts; ++boots;}
 '''
 SERVICE_TEST=r'''
 #define MONDAY_UTC 1795363200LL
@@ -274,8 +303,37 @@ int main(void) {
     assert(device_maintenance_reboot_pending() && !device_maintenance_write_begin());
     assert(device_maintenance_factory_reset()==ESP_ERR_INVALID_STATE);
     clock_ms+=1499;device_maintenance_tick();assert(boots==2);
-    clock_ms++;device_maintenance_tick();assert(boots==3 && s_rtc_kind==REBOOT_UPDATE);
-    puts("PASS service: migration, cleanup, weekly restart, exclusive online flash, safe factory and OTA reboot");
+    clock_ms++;device_maintenance_tick();assert(boots==3 && deep_sleeps==3 && soft_restarts==0 && s_rtc_kind==REBOOT_UPDATE);
+    assert(netcom_pauses==3 && codec_shutdowns==3 && i2s_disables==3 && adc_releases==3 && sa818_shutdowns==3);
+    assert(http_shutdowns==3 && wifi_shutdowns==3 && sleep_pin_holds==3 && last_sleep_us==1000000ULL);
+    assert(seq_netcom < seq_codec && seq_codec < seq_i2s && seq_i2s < seq_sa818 && seq_sa818 < seq_http && seq_http < seq_wifi && seq_wifi < seq_hold && seq_hold < seq_sleep);
+
+    /* Simulate cold wakeup from ESP_RST_DEEPSLEEP preserving s_rtc_kind. */
+    sim_reset_reason=ESP_RST_DEEPSLEEP; s_lock=0; s_reboot_kind=0; s_previous_kind=0; update_blocked=false;
+    assert(device_maintenance_init()==0);
+    device_maintenance_json(json,sizeof(json));
+    assert(strstr(json,"\"last_reboot\":\"update\""));
+
+    /* Manual HTTP OTA arm while writer is active, then execute once writer finishes; test sleep fallback. */
+    assert(device_maintenance_write_begin());
+    device_maintenance_ota_reboot();
+    clock_ms+=1200; device_maintenance_tick(); assert(boots==3);
+    device_maintenance_write_end();
+    sleep_timer_fails=true;
+    device_maintenance_tick();
+    assert(boots==4 && deep_sleeps==3 && soft_restarts==1 && hold_releases==1);
+    sleep_timer_fails=false;
+
+    /* Armed manual reboot bypasses a wedged app_control lock after grace delay. */
+    sim_reset_reason=ESP_RST_DEEPSLEEP; s_lock=0; s_reboot_kind=0; s_previous_kind=0; update_blocked=false;
+    assert(device_maintenance_init()==0);
+    assert(device_maintenance_reboot()==ESP_OK);
+    lock_available=false;
+    clock_ms+=1500; device_maintenance_tick(); assert(boots==4);
+    clock_ms+=5000; device_maintenance_tick(); assert(boots==5 && deep_sleeps==4 && s_rtc_kind==REBOOT_MANUAL);
+    lock_available=true;
+
+    puts("PASS service: migration, cleanup, weekly restart, exclusive online flash, safe factory, OTA and cold deep-sleep reboot");
     return 0;
 }
 '''

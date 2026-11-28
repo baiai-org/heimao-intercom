@@ -27,6 +27,10 @@ extern "C" {
  * Safe to call repeatedly; later calls are no-ops. */
 esp_err_t audio_codec_init(void);
 
+/* Mute, power down analog/digital blocks, soft-reset ES8311 and release I2C
+ * before a cold reboot so the codec restarts from a clean standby state. */
+void audio_codec_shutdown(void);
+
 /* True once es8311_init() completed. */
 bool audio_codec_ready(void);
 

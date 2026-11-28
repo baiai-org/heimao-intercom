@@ -56,7 +56,7 @@ static uint32_t s_ip_epoch;
 static int s_disc_reason = -1;
 static int64_t s_disc_ms;
 static esp_netif_t *s_netif, *s_ap_netif;
-static bool s_started, s_connected, s_ap_on, s_storage_fault;
+static bool s_started, s_connected, s_ap_on, s_storage_fault, s_shutting_down;
 static bool s_debug_stop_pending, s_debug_radio_off;
 static bool s_scan_running, s_scan_requested, s_request_ap, s_request_disconnect;
 static bool s_scan_discard;
@@ -559,6 +559,11 @@ static void wifi_worker(void *arg)
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250));
         if (!wifi_lock()) { continue; }
+        if (s_shutting_down) {
+            wifi_unlock();
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
         portENTER_CRITICAL(&s_event_mux);
         uint32_t events = s_pending_events; s_pending_events = 0;
         portEXIT_CRITICAL(&s_event_mux);
@@ -626,6 +631,40 @@ esp_err_t net_wifi_start(void)
     if (xTaskCreateWithCaps(wifi_worker, "wifi_mgr", 6144, NULL, 3, &s_worker,
                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) { return ESP_ERR_NO_MEM; }
     return ESP_OK;
+}
+
+void net_wifi_shutdown(void)
+{
+    if (!s_manager) { return; }
+    const bool locked = wifi_lock();
+    s_shutting_down = true;
+    if (s_scan_running) {
+        (void)esp_wifi_scan_stop();
+        s_scan_running = false;
+        s_scan_discard = true;
+    }
+    ap_stop();
+    if (s_mdns_initialized) {
+        mdns_free();
+        s_mdns_initialized = false;
+        s_mdns_listener = false;
+        s_mdns_http = false;
+        s_mdns_service = false;
+    }
+    if (s_started) {
+        /* Send STA deauth and wait briefly so the AP drops the association
+         * cleanly instead of holding stale session/ARP state across reboot. */
+        (void)esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(80));
+        (void)esp_wifi_stop();
+        (void)esp_wifi_deinit();
+        s_started = false;
+    }
+    s_connected = false;
+    s_ip[0] = 0;
+    s_rssi = 0;
+    strcpy(s_state, "off");
+    if (locked) { wifi_unlock(); }
 }
 
 static bool valid_host(const char *host, char normalized[64])

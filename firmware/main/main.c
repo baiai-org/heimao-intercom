@@ -1611,7 +1611,7 @@ static void console_task(void *arg)
         }
         case 'Q':
             /*
-             * Software reboot.
+             * Cold reboot (unified with control-panel reboot).
              *
              * Needed because the only reliable way to restart this board from
              * the host is not to touch DTR/RTS at all: on the ESP32-S3's native
@@ -1619,10 +1619,10 @@ static void console_task(void *arg)
              * "enter download mode", so a naive host-side reset drops the board
              * into the bootloader and it never runs the application.
              */
-            printf("\n  rebooting...\n\n");
+            printf("\n  cold rebooting...\n\n");
             fflush(stdout);
             vTaskDelay(pdMS_TO_TICKS(100));
-            esp_restart();
+            device_maintenance_reboot_immediate();
             break;
         case 'D':
             pd_polarity_probe();

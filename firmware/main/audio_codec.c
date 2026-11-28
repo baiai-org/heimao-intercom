@@ -151,6 +151,38 @@ esp_err_t audio_codec_init(void)
     return ESP_OK;
 }
 
+void audio_codec_shutdown(void)
+{
+    const bool locked = s_mute_lock &&
+        xSemaphoreTake(s_mute_lock, pdMS_TO_TICKS(200)) == pdTRUE;
+    s_ready = false;
+    s_diag_mute = false;
+    if (s_codec && s_dev) {
+        /* Mute and power down analog blocks before issuing digital/CSM reset
+         * so the codec enters a clean standby state before clocks stop. */
+        (void)es8311_voice_mute(s_codec, true);
+        (void)es8311_voice_volume_set(s_codec, 0, NULL);
+        (void)write_reg(0x13, 0x00); /* disable HP drive */
+        (void)write_reg(0x12, 0x02); /* power down DAC */
+        (void)write_reg(0x0E, 0x6A); /* power down analog PGA & ADC modulator */
+        (void)write_reg(0x0D, 0xFC); /* power down analog circuitry / VMID */
+        (void)write_reg(0x00, 0x1F); /* software reset digital/CSM/clock manager */
+        vTaskDelay(pdMS_TO_TICKS(10));
+        (void)write_reg(0x00, 0x00); /* keep CSM powered down (standby) */
+        (void)write_reg(0x01, 0x00); /* gate internal clocks off */
+        es8311_delete(s_codec);
+        s_codec = NULL;
+    }
+    if (s_dev) {
+        (void)board_i2c_remove_device(s_dev);
+        s_dev = NULL;
+    }
+    if (locked) {
+        xSemaphoreGive(s_mute_lock);
+    }
+    (void)board_i2c_close();
+}
+
 bool audio_codec_ready(void) { return s_ready; }
 
 /*

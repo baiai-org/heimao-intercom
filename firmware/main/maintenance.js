@@ -102,9 +102,10 @@
       try {
         const data=await request('/api/maintenance',null,2500);
         if (data.boot_id && data.boot_id!==oldBoot) {
-          dirty=false; render(data); note('设备已重新上线，启动标识已更新。');
-          if (typeof window.refresh==='function') window.refresh();
-          waitingBoot=false; setControls(); return;
+          dirty=false; render(data); note('设备已完成冷重启并重新上线，正在刷新页面…');
+          waitingBoot=false; setControls();
+          setTimeout(() => { try { location.reload(); } catch (_) {} }, 350);
+          return;
         }
       } catch (e) { if (/身份已变化/.test(e.message)) { note(e.message,true); waitingBoot=false;setControls();return; } }
     }

@@ -126,9 +126,13 @@ try{for(const mobile of [false,true]){
  await page.waitForFunction(()=>document.querySelector('#onlineUpdateStatus').textContent.includes('已安排安装'));
  assert.equal(writes.filter(x=>x.op==='install').length,1);
  await page.screenshot({path:path.join(out,mobile?'maintenance-mobile.png':'maintenance-desktop.png'),fullPage:true});
- await page.locator('#maintenanceReboot').click();await page.waitForFunction(()=>document.querySelector('#maintenanceMessage').textContent.includes('已重新上线'),{timeout:15000});
+ const reloadPromise=page.waitForNavigation({waitUntil:'load',timeout:15000});
+ await page.locator('#maintenanceReboot').click();
+ await reloadPromise;
+ await page.waitForFunction(()=>window._st&&document.querySelector('#maintenanceSave')&&!document.querySelector('#maintenanceSave').disabled,{timeout:15000});
  assert.equal(writes.filter(x=>x.op==='reboot').length,1);assert.equal(m.boot_id,'boot-b');
  await devicePage();
+ assert.match(await page.locator('#maintenanceStats').textContent(),/最近启动：手动重启/);
  confirmAccept=false;await page.locator('#facWipe').click();
  assert.equal(writes.filter(x=>x.op==='factory_reset').length,0);
  confirmAccept=true;failFactory=true;await page.locator('#facWipe').click();

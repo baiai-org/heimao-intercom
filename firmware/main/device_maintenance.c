@@ -7,13 +7,18 @@
 #include "nvs.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include "esp_sleep.h"
+#include "esp_log.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "app_control.h"
+#include "audio_codec.h"
+#include "audio_i2s.h"
 #include "board_hw.h"
 #include "ptt.h"
+#include "sa818.h"
 #include "voice.h"
 #include "voice_tail.h"
 #include "speaker_diag.h"
@@ -21,7 +26,12 @@
 #include "netp2pnet.h"
 #include "netrelay.h"
 #include "net_http.h"
+#include "net_wifi.h"
 #include "peer_labels.h"
+
+static const char *TAG = "maint";
+#define COLD_REBOOT_SLEEP_US        (1000ULL * 1000ULL)
+#define REBOOT_LOCK_FORCE_DELAY_MS  5000
 
 static StaticSemaphore_t s_lock_storage;
 static SemaphoreHandle_t s_lock;
@@ -77,7 +87,9 @@ esp_err_t device_maintenance_init(void)
     if (s_lock) { return s_storage; }
     s_lock = xSemaphoreCreateMutexStatic(&s_lock_storage);
     if (!s_lock) { return s_storage = ESP_ERR_NO_MEM; }
-    if (esp_reset_reason() == ESP_RST_SW && s_rtc_magic == 0x484d5231u && s_rtc_kind <= REBOOT_UPDATE) {
+    const esp_reset_reason_t rr = esp_reset_reason();
+    if ((rr == ESP_RST_SW || rr == ESP_RST_DEEPSLEEP) &&
+        s_rtc_magic == 0x484d5231u && s_rtc_kind <= REBOOT_UPDATE) {
         s_previous_kind = s_rtc_kind;
     }
     s_rtc_magic = s_rtc_kind = 0;
@@ -229,6 +241,72 @@ esp_err_t device_maintenance_reboot(void)
     return err;
 }
 
+void device_maintenance_ota_reboot(void)
+{
+    if (!s_lock) { return; }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_reboot_kind = REBOOT_UPDATE;
+    s_reboot_at = now_ms() + 1200;
+    xSemaphoreGive(s_lock);
+}
+
+static void execute_cold_reboot(unsigned reboot)
+{
+    ESP_LOGW(TAG, "cold reboot starting (kind=%u): stopping radio, audio, network and entering 1 s deep sleep",
+             reboot);
+    s_rtc_kind = reboot;
+    s_rtc_magic = 0x484d5231u;
+
+    /* 1. Immediately disarm TX and mute speaker amplifier (zero pop). */
+    ptt_control_lock();
+    ptt_maintenance_block(true);
+    ptt_prepare_reboot();
+    ptt_control_unlock();
+    board_amp_enable(false);
+
+    /* 2. Stop network voice engines cleanly (MQTT DISCONNECT / P2P teardown). */
+    (void)netcom_update_pause();
+
+    /* 3. Stop web audio and local voice pipelines (ADC1 DMA / I2S workers). */
+    (void)sdr_set_enabled(false);
+    (void)voice_stop();
+
+    /* 4. Power down and soft-reset ES8311 while I2S MCLK is still alive, then
+     *    stop I2S clocks, release ADC1 and uninstall SA818 UART1. */
+    audio_codec_shutdown();
+    (void)audio_i2s_set_enabled(false);
+    (void)board_adc_release();
+    sa818_shutdown();
+
+    /* 5. Stop HTTP/HTTPS servers and disconnect/deinit Wi-Fi cleanly. */
+    net_http_shutdown();
+    net_wifi_shutdown();
+
+    /* 6. Hold safe RTC GPIO levels (AMP_SHDN=1, PTT=1, SA818_PD=0, LEDs=0)
+     *    across the deep-sleep power-down window. */
+    board_amp_enable(false);
+    board_sa818_power(false);
+    board_prepare_deep_sleep_pins();
+    vTaskDelay(pdMS_TO_TICKS(50));
+    fflush(stdout);
+
+    /* 7. Enter 1 s deep sleep to power-cycle ESP32-S3 digital core, Wi-Fi,
+     *    peripherals and VDD_SPI (Flash + 8 MB Octal PSRAM); RTC_NOINIT_ATTR
+     *    lives in RTC slow memory which stays retained on ESP32-S3 deep sleep.
+     *    Fall back to esp_restart() if timer wakeup cannot be armed. */
+    if (esp_sleep_enable_timer_wakeup(COLD_REBOOT_SLEEP_US) == ESP_OK) {
+        esp_deep_sleep_start();
+    } else {
+        board_reboot_release_holds();
+        esp_restart();
+    }
+}
+
+void device_maintenance_reboot_immediate(void)
+{
+    execute_cold_reboot(REBOOT_MANUAL);
+}
+
 esp_err_t device_maintenance_factory_reset(void)
 {
     if (!s_lock || !app_control_generation_begin(0)) { return ESP_ERR_INVALID_STATE; }
@@ -319,7 +397,20 @@ void device_maintenance_tick(void)
     /* Observe the wall-clock crossing even when an OTA upload owns the
      * mutation lock. An OTA that completes restarts the board itself. */
     observe_schedule(now);
-    if (!app_control_generation_begin(0)) { return; }
+    const bool have_control = app_control_generation_begin(0);
+    if (!have_control) {
+        /* If an armed reboot has waited past its grace window with no active
+         * flash writer, do not let a wedged HTTP handler block reboot forever. */
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        const unsigned forced = s_reboot_kind;
+        const bool overdue = forced && !s_writers &&
+            now >= s_reboot_at + REBOOT_LOCK_FORCE_DELAY_MS;
+        xSemaphoreGive(s_lock);
+        if (overdue && !tail_store_busy() && !board_boot_button_pressed()) {
+            execute_cold_reboot(forced);
+        }
+        return;
+    }
     now = now_ms();
     const bool busy = strcmp(busy_reason(), "idle") != 0;
     int64_t last_activity = ptt_last_activity_us() / 1000;
@@ -341,15 +432,7 @@ void device_maintenance_tick(void)
     xSemaphoreGive(s_lock);
     /* GPIO0 must be released before reset so the ROM starts the app. */
     if (execute && !tail_store_busy() && !board_boot_button_pressed()) {
-        s_rtc_kind = reboot;
-        s_rtc_magic = 0x484d5231u;
-        ptt_prepare_reboot();
-        (void)sdr_set_enabled(false);
-        (void)voice_stop();
-        board_amp_enable(false);
-        board_sa818_power(false);
-        vTaskDelay(pdMS_TO_TICKS(50));
-        esp_restart();
+        execute_cold_reboot(reboot);
     } else if (cleanup) {
         (void)device_maintenance_cleanup();
     }

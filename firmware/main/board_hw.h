@@ -37,6 +37,9 @@ extern "C" {
  * the first bring-up run report a bogus PTT fault.
  */
 esp_err_t board_safe_state_init(void);
+void      board_reboot_release_holds(void);
+void      board_prepare_deep_sleep_pins(void);
+void      board_sa818_wait_ready(int min_ms);
 
 /* --------------------------------------------------------------------- LED */
 /* LED_STATUS (GPIO12) -> R5 1k -> LED -> GND : ACTIVE HIGH. */
