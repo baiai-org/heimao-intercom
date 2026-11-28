@@ -29,6 +29,9 @@ PREFIX = r"""
 #define TAIL_CUSTOM 8
 #define TAIL_COUNT 9
 #define TAIL_MODE_ALL 7
+#define TAIL_GAIN_MIN_DB (-24)
+#define TAIL_GAIN_MAX_DB 6
+#define TAIL_GAIN_DEFAULT_DB 0
 #define ESP_OK 0
 #define ESP_FAIL 1
 #define ESP_ERR_INVALID_STATE 2
@@ -55,6 +58,7 @@ typedef struct { bool open; } bridge_rx_stats_t;
 typedef struct {
     int id;
     uint8_t modes;
+    int8_t gain_db;
     size_t custom_samples;
     size_t custom_play_samples;
     bool enabled;
@@ -65,12 +69,15 @@ static size_t s_len[TAIL_COUNT] = {0, 3200};
 
 STUBS = r"""
 static tail_config_t saved, staged;
-static bool has_saved, fail_commit, tx_active, rf_active, preview, reserved;
+static bool has_saved, has_gain, fail_commit, tx_active, rf_active, preview, reserved;
+static int8_t saved_gain, staged_gain;
+static bool staged_state_dirty, staged_gain_dirty;
 static const char *fail_open;
 
 static esp_err_t nvs_open(const char *ns, int access, nvs_handle_t *h) {
     assert(strcmp(ns, "tail") == 0);
     *h = access;
+    staged_state_dirty = staged_gain_dirty = false;
     return ESP_OK;
 }
 static void nvs_close(nvs_handle_t h) { (void)h; }
@@ -83,13 +90,26 @@ static esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t
 static esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *value, size_t n) {
     assert(h == NVS_READWRITE && strcmp(key, "state") == 0 && n == sizeof(staged));
     memcpy(&staged, value, n);
+    staged_state_dirty = true;
+    return ESP_OK;
+}
+static esp_err_t nvs_get_i8(nvs_handle_t h, const char *key, int8_t *out) {
+    assert(h == NVS_READONLY && strcmp(key, "gain_db") == 0);
+    if (!has_gain) return ESP_ERR_NVS_NOT_FOUND;
+    *out = saved_gain;
+    return ESP_OK;
+}
+static esp_err_t nvs_set_i8(nvs_handle_t h, const char *key, int8_t value) {
+    assert(h == NVS_READWRITE && strcmp(key, "gain_db") == 0);
+    staged_gain = value;
+    staged_gain_dirty = true;
     return ESP_OK;
 }
 static esp_err_t nvs_commit(nvs_handle_t h) {
     assert(h == NVS_READWRITE);
     if (fail_commit) return ESP_FAIL;
-    saved = staged;
-    has_saved = true;
+    if (staged_state_dirty) { saved = staged; has_saved = true; }
+    if (staged_gain_dirty) { saved_gain = staged_gain; has_gain = true; }
     return ESP_OK;
 }
 static esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *out) {
@@ -191,11 +211,28 @@ int main(void)
     assert(custom_store_finish(clip(3200, 5000), 3200, false) == ESP_OK);
     assert(s_config.file == 2 && tail_samples(TAIL_CUSTOM) == 3200 && tail_get() == 1);
     assert(tail_set(TAIL_CUSTOM) == ESP_OK && tail_id_for_mode(0) == TAIL_CUSTOM);
+    /* Tail volume gain: -24 dB .. +6 dB, persisted independently and applied in tail_fetch(). */
+    assert(tail_gain_db_get() == 0);
+    assert(tail_gain_db_set(-25) == ESP_ERR_INVALID_ARG && tail_gain_db_set(7) == ESP_ERR_INVALID_ARG);
+    int16_t ref[4], hi[4], lo[4];
+    assert(tail_fetch(TAIL_CUSTOM, 0, ref, 4) == 4 && ref[0] != 0);
+    assert(tail_gain_db_set(6) == ESP_OK && tail_gain_db_get() == 6);
+    assert(tail_fetch(TAIL_CUSTOM, 0, hi, 4) == 4);
+    assert(abs(hi[0]) > abs(ref[0]) * 19 / 10 && abs(hi[0]) <= 32767);
+    assert(tail_gain_db_set(-24) == ESP_OK && tail_gain_db_get() == -24);
+    assert(tail_fetch(TAIL_CUSTOM, 0, lo, 4) == 4);
+    assert(abs(lo[0]) > 0 && abs(lo[0]) <= abs(ref[0]) / 14);
+    reboot(defaults);
+    assert(tail_gain_db_get() == -24);
+    tail_status_t st;
+    tail_status(0, &st);
+    assert(st.gain_db == -24);
+    assert(tail_gain_db_set(0) == ESP_OK);
     assert(tail_custom_delete() == ESP_OK);
     reboot(defaults);
     assert(!s_clip.samples && tail_get() == TAIL_OFF && s_config.modes == 5);
     assert(tail_set(TAIL_CUSTOM) == ESP_ERR_NOT_FOUND && !reserved && !atomic_load(&s_storing));
-    puts("PASS: legacy clip, mode mask, file/selection commit, recovery, busy replacement, and delete");
+    puts("PASS: legacy clip, mode mask, gain_db, file/selection commit, recovery, busy replacement, and delete");
     return 0;
 }
 """
@@ -208,7 +245,8 @@ def main():
     state = source[first:end].replace('"/storage/', '"')
     names = ("load_config", "save_config", "audio_window", "load_custom", "tail_samples_locked",
              "tail_samples", "tail_status", "tail_id_for_mode", "tail_get", "tail_should_play",
-             "save_selection", "tail_modes_set", "tail_set", "reserve_custom_edit",
+             "save_selection", "tail_modes_set", "tail_set", "tail_gain_db_get", "tail_gain_db_set",
+             "reserve_custom_edit",
              "install_custom", "tail_custom_delete", "write_custom_file", "custom_store_finish")
     fetching = function(source, "tail_fetch")
     # The built-in pool is immutable. The test only fetches the custom slot.

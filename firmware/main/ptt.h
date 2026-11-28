@@ -49,7 +49,7 @@ typedef enum {
 /* One TX owner at a time, including a reservation before the DAC changes.
  * Tokens identify a single transmission. Lock order: voice control -> PTT
  * control -> audio ring. Never wait for an audio task while holding this lock. */
-typedef enum { PTT_OWNER_NONE, PTT_OWNER_TALK, PTT_OWNER_NETWORK, PTT_OWNER_SDR } ptt_owner_t;
+typedef enum { PTT_OWNER_NONE, PTT_OWNER_TALK, PTT_OWNER_NETWORK, PTT_OWNER_SDR, PTT_OWNER_ECHO } ptt_owner_t;
 void ptt_control_lock(void);
 void ptt_control_unlock(void);
 bool ptt_claim(ptt_owner_t owner, uint32_t token);
@@ -63,6 +63,8 @@ ptt_owner_t ptt_owner(void);
 uint32_t ptt_owner_token(void);
 const char *ptt_owner_name(void);
 bool ptt_source_key(ptt_owner_t owner, uint32_t token, bool on);
+bool ptt_echo_key(bool on, uint32_t max_ms);
+bool ptt_echo_keyed(void);
 void ptt_sdr_unkey(uint32_t token);
 /* Starts the logical transmission window when the source has no RF output. */
 bool ptt_session_start(ptt_owner_t owner, uint32_t token);

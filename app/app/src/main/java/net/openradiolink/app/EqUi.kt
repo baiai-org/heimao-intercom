@@ -1,6 +1,11 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class,androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package net.openradiolink.app
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -17,6 +22,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -65,7 +71,7 @@ internal fun Equalizer(manager:DeviceManager,p:DeviceProfile,s:SessionView) {
     val mic=(0..5).joinToString("/"){s.status.value("eq_mic.$it").ifBlank{"—"}}
     SettingRow("6 段均衡器","收 $spk · 发 $mic",enabled=s.connected&&!s.maintenance){manager.pttUp(p.id);open=true}
     if(open) {
-        ModalBottomSheet(sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),onDismissRequest={open=false}) {
+        GlassModalBottomSheet(onDismissRequest={open=false}) {
             EqualizerSheet(manager,p,s)
         }
     }
@@ -95,9 +101,7 @@ private fun EqualizerSheet(manager:DeviceManager,p:DeviceProfile,s:SessionView) 
         }
     }
 
-    Column(Modifier.fillMaxWidth()
-        .padding(bottom=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
-        .verticalScroll(rememberScrollState()).padding(horizontal=20.dp).padding(bottom=28.dp),
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp).padding(bottom=24.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Text("均衡器",style=MaterialTheme.typography.headlineSmall,modifier=Modifier.weight(1f))
@@ -163,56 +167,129 @@ private fun initialValues(s:SessionView,direction:String)=
 private fun EqCurve(values:List<Int>,modifier:Modifier) {
     val line=MaterialTheme.colorScheme.primary
     val grid=MaterialTheme.colorScheme.outlineVariant
-    Canvas(modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.16f),RoundedCornerShape(14.dp))) {
+    val bg=insetSurface
+    val reduced=LocalReducedMotion.current
+    val animSpec=if(reduced) snap<Float>() else spring(dampingRatio=0.78f,stiffness=Spring.StiffnessMediumLow)
+    val v0 by animateFloatAsState(values[0].toFloat(),animSpec,label="eqC0")
+    val v1 by animateFloatAsState(values[1].toFloat(),animSpec,label="eqC1")
+    val v2 by animateFloatAsState(values[2].toFloat(),animSpec,label="eqC2")
+    val v3 by animateFloatAsState(values[3].toFloat(),animSpec,label="eqC3")
+    val v4 by animateFloatAsState(values[4].toFloat(),animSpec,label="eqC4")
+    val v5 by animateFloatAsState(values[5].toFloat(),animSpec,label="eqC5")
+    val animValues=listOf(v0,v1,v2,v3,v4,v5)
+    Canvas(modifier.background(bg,RoundedCornerShape(16.dp))) {
         val w=size.width;val h=size.height
-        fun yOf(value:Int)=h*(EqPresets.MAX-value).toFloat()/(EqPresets.MAX-EqPresets.MIN)
+        val padX=16.dp.toPx(); val padY=12.dp.toPx()
+        fun yOf(value:Float)=padY+(h-padY*2)*(EqPresets.MAX-value)/(EqPresets.MAX-EqPresets.MIN)
         listOf(EqPresets.MAX,0,-6,EqPresets.MIN).forEach{mark->
-            val y=yOf(mark)
-            drawLine(grid,Offset(0f,y),Offset(w,y),strokeWidth=if(mark==0)2f else 1f)
+            val y=yOf(mark.toFloat())
+            drawLine(grid,Offset(0f,y),Offset(w,y),strokeWidth=if(mark==0)1.8f else 1f)
         }
-        val points=values.mapIndexed{i,v->Offset(w*i/5f,yOf(v))}
-        val base=yOf(0)
+        val points=animValues.mapIndexed{i,v->Offset(padX+(w-padX*2)*i/5f,yOf(v))}
+        val base=yOf(0f)
+        val curve=Path().apply {
+            moveTo(points.first().x,points.first().y)
+            for(i in 0 until points.size-1) {
+                val p0=points[maxOf(0,i-1)]
+                val p1=points[i]
+                val p2=points[i+1]
+                val p3=points[minOf(points.lastIndex,i+2)]
+                val c1x=p1.x+(p2.x-p0.x)/6f
+                val c1y=(p1.y+(p2.y-p0.y)/6f).coerceIn(padY/2f,h-padY/2f)
+                val c2x=p2.x-(p3.x-p1.x)/6f
+                val c2y=(p2.y-(p3.y-p1.y)/6f).coerceIn(padY/2f,h-padY/2f)
+                cubicTo(c1x,c1y,c2x,c2y,p2.x,p2.y)
+            }
+        }
         val fill=Path().apply {
-            moveTo(points.first().x,base)
-            points.forEach{lineTo(it.x,it.y)}
+            addPath(curve)
             lineTo(points.last().x,base)
+            lineTo(points.first().x,base)
             close()
         }
-        drawPath(fill,Brush.verticalGradient(listOf(line.copy(alpha=.32f),line.copy(alpha=.02f)),startY=0f,endY=h))
-        for(i in 0 until points.size-1)drawLine(line,points[i],points[i+1],strokeWidth=4f,cap=StrokeCap.Round)
-        points.forEach{drawCircle(line,5f,it)}
+        drawPath(fill,Brush.verticalGradient(listOf(line.copy(alpha=.30f),line.copy(alpha=.02f)),startY=0f,endY=h))
+        drawPath(curve,line,style=androidx.compose.ui.graphics.drawscope.Stroke(width=2.8.dp.toPx(),cap=StrokeCap.Round))
+        val dotHalf=3.8.dp.toPx()
+        points.forEach{pt->
+            drawCircle(Color.White,radius=dotHalf+1.2.dp.toPx(),center=pt)
+            drawCircle(line,radius=dotHalf,center=pt)
+        }
     }
 }
 
 @Composable
 private fun VerticalFader(value:Int,enabled:Boolean,changed:(Int)->Unit) {
+    val dark=LocalRadioDark.current
+    val reduced=LocalReducedMotion.current
+    val haptics=rememberHaptics()
     val line=MaterialTheme.colorScheme.primary
-    val track=MaterialTheme.colorScheme.surfaceVariant
+    val track=if(dark)Color.White.copy(alpha=.14f) else Color(0xFF0F172A).copy(alpha=.12f)
+    val zeroTick=MaterialTheme.colorScheme.outline
     var height by remember{mutableFloatStateOf(0f)}
+    var dragging by remember{mutableStateOf(false)}
+    var lastVal by remember{mutableIntStateOf(value)}
     fun valueAt(y:Float):Int {
         if(height<=0f)return value
         val ratio=(y/height).coerceIn(0f,1f)
         return EqPresets.clamp((EqPresets.MAX-ratio*(EqPresets.MAX-EqPresets.MIN)).roundToInt())
     }
-    Box(Modifier.height(148.dp).width(38.dp)
+    fun emit(next:Int) {
+        if(next!=lastVal) {
+            if(next==0 || next==EqPresets.MIN || next==EqPresets.MAX) haptics.click() else haptics.tick()
+            lastVal=next
+        }
+        changed(next)
+    }
+    val animVal by animateFloatAsState(
+        targetValue=value.toFloat(),
+        animationSpec=if(dragging||reduced) snap() else spring(dampingRatio=0.78f,stiffness=Spring.StiffnessMediumLow),
+        label="faderVal",
+    )
+    val trackW by animateDpAsState(
+        targetValue=if(dragging&&enabled&&!reduced)7.dp else 4.5.dp,
+        animationSpec=spring(dampingRatio=0.72f,stiffness=Spring.StiffnessMedium),
+        label="faderTrackW",
+    )
+    val morph by animateFloatAsState(
+        targetValue=if(dragging&&enabled&&!reduced)1f else 0f,
+        animationSpec=spring(dampingRatio=Spring.DampingRatioMediumBouncy,stiffness=Spring.StiffnessMedium),
+        label="faderMorph",
+    )
+    Box(Modifier.height(148.dp).width(42.dp)
         .onSizeChanged{height=it.height.toFloat()}
         .pointerInput(enabled,height){
             if(!enabled)return@pointerInput
-            detectTapGestures{offset->changed(valueAt(offset.y))}
+            detectTapGestures{offset->emit(valueAt(offset.y))}
         }
         .pointerInput(enabled,height){
             if(!enabled)return@pointerInput
             detectDragGestures(
-                onDragStart={offset->changed(valueAt(offset.y))},
-                onDrag={change,_->changed(valueAt(change.position.y))}
+                onDragStart={offset->dragging=true;emit(valueAt(offset.y))},
+                onDragEnd={dragging=false},
+                onDragCancel={dragging=false},
+                onDrag={change,_->change.consume();emit(valueAt(change.position.y))}
             )
         }) {
         Canvas(Modifier.fillMaxSize()) {
             val cx=size.width/2
-            drawRoundRect(track,Offset(cx-3f,0f),Size(6f,size.height),CornerRadius(3f))
-            val ty=size.height*(EqPresets.MAX-value).toFloat()/(EqPresets.MAX-EqPresets.MIN)
-            drawRoundRect(line.copy(alpha=.22f),Offset(cx-3f,minOf(ty,size.height/2)),Size(6f,abs(ty-size.height/2)),CornerRadius(3f))
-            drawCircle(if(enabled)line else track,9f,Offset(cx,ty))
+            val tw=trackW.toPx()
+            val zeroY=size.height*(EqPresets.MAX-0f)/(EqPresets.MAX-EqPresets.MIN)
+            drawLine(zeroTick.copy(alpha=.45f),Offset(cx-11.dp.toPx(),zeroY),Offset(cx+11.dp.toPx(),zeroY),strokeWidth=1.2.dp.toPx())
+            drawRoundRect(track,Offset(cx-tw/2f,0f),Size(tw,size.height),CornerRadius(tw/2f))
+            val ty=size.height*(EqPresets.MAX-animVal)/(EqPresets.MAX-EqPresets.MIN)
+            val fillCol=if(!enabled)track else if(animVal>=0f)line else line.copy(alpha=.62f)
+            drawRoundRect(fillCol,Offset(cx-tw/2f,minOf(ty,zeroY)),Size(tw,abs(ty-zeroY)),CornerRadius(tw/2f))
+            // Liquid Glass Fader Thumb
+            val kw=20.dp.toPx()+5.dp.toPx()*morph
+            val kh=13.dp.toPx()+4.dp.toPx()*morph
+            val kCr=CornerRadius(kh/2f)
+            if(morph>0.05f && enabled) {
+                drawRoundRect(line.copy(alpha=.24f*morph),Offset(cx-kw/2f-3.dp.toPx(),ty-kh/2f-3.dp.toPx()),Size(kw+6.dp.toPx(),kh+6.dp.toPx()),CornerRadius((kh+6.dp.toPx())/2f))
+            }
+            val thumbAlpha=if(!enabled)0.55f else (0.98f-0.52f*morph)
+            drawRoundRect(Color.White.copy(alpha=thumbAlpha),Offset(cx-kw/2f,ty-kh/2f),Size(kw,kh),kCr)
+            val rimCol=if(morph>0.1f)Color.White.copy(alpha=.92f) else if(dark)Color.White.copy(alpha=.35f) else Color(0xFF0F172A).copy(alpha=.16f)
+            drawRoundRect(rimCol,Offset(cx-kw/2f,ty-kh/2f),Size(kw,kh),kCr,style=androidx.compose.ui.graphics.drawscope.Stroke(width=(1.2f+0.6f*morph).dp.toPx()))
         }
     }
 }

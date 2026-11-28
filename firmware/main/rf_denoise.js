@@ -93,35 +93,45 @@
   }
 
   async function request(body, boundDevice) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4000);
-    try {
-      const options = {method: body ? 'POST' : 'GET', cache: 'no-store', signal: controller.signal};
-      if (body) {
-        options.headers = {'Content-Type': 'application/json', 'X-ORL-Device': boundDevice};
-        options.body = JSON.stringify(body);
+    const run = async () => {
+      const controller = new AbortController();
+      let timedOut = false;
+      const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 6000);
+      try {
+        const options = {method: body ? 'POST' : 'GET', cache: 'no-store', signal: controller.signal};
+        if (body) {
+          options.headers = {'Content-Type': 'application/json', 'X-ORL-Device': boundDevice};
+          options.body = JSON.stringify(body);
+        }
+        const response = await fetch('/api/rf_denoise', options);
+        if (!response.ok) throw Error('降噪设置未确认');
+        const next = await response.json();
+        const identity = boundDevice || device || window.ORLControl?.device;
+        if (!next.ok || !next.device_id || (identity && next.device_id !== identity)) {
+          throw Error('设备身份已变化，请重新打开面板');
+        }
+        if (!Number.isInteger(next.mode) || next.mode < 0 || next.mode > 2 ||
+            !Number.isInteger(next.selected_level) || next.selected_level < 0 || next.selected_level > 4 ||
+            !Number.isInteger(next.selected_paths) || next.selected_paths < 0 || (next.selected_paths & ~0x7fe) ||
+            !Number.isInteger(next.config_revision) || next.config_revision < 0 || next.config_revision > 0xffffffff ||
+            !Number.isInteger(next.levels) || next.levels < 0 || next.levels > 0x3fffffff ||
+            !Number.isInteger(next.flags) || next.flags < 0 || (next.flags & ~0x7fe) ||
+            paths.some(input => levelAt(next.levels, Number(input.dataset.path)) > 4) ||
+            !Array.isArray(next.network_stats) || !next.speaker_stats || !next.handset_stats) {
+          throw Error('降噪状态未确认');
+        }
+        return next;
+      } catch (e) {
+        if (timedOut && (e?.name === 'AbortError' || /aborted/i.test(String(e?.message || '')))) {
+          throw new Error('降噪状态读取超时');
+        }
+        throw e;
+      } finally {
+        clearTimeout(timeout);
       }
-      const response = await fetch('/api/rf_denoise', options);
-      if (!response.ok) throw Error('降噪设置未确认');
-      const next = await response.json();
-      const identity = boundDevice || device || window.ORLControl?.device;
-      if (!next.ok || !next.device_id || (identity && next.device_id !== identity)) {
-        throw Error('设备身份已变化，请重新打开面板');
-      }
-      if (!Number.isInteger(next.mode) || next.mode < 0 || next.mode > 2 ||
-          !Number.isInteger(next.selected_level) || next.selected_level < 0 || next.selected_level > 4 ||
-          !Number.isInteger(next.selected_paths) || next.selected_paths < 0 || (next.selected_paths & ~0x7fe) ||
-          !Number.isInteger(next.config_revision) || next.config_revision < 0 || next.config_revision > 0xffffffff ||
-          !Number.isInteger(next.levels) || next.levels < 0 || next.levels > 0x3fffffff ||
-          !Number.isInteger(next.flags) || next.flags < 0 || (next.flags & ~0x7fe) ||
-          paths.some(input => levelAt(next.levels, Number(input.dataset.path)) > 4) ||
-          !Array.isArray(next.network_stats) || !next.speaker_stats || !next.handset_stats) {
-        throw Error('降噪状态未确认');
-      }
-      return next;
-    } finally {
-      clearTimeout(timeout);
-    }
+    };
+    if (!body && typeof window.ORLPanelReadQueue === 'function') return window.ORLPanelReadQueue(run);
+    return run();
   }
 
   async function read() {
@@ -194,6 +204,10 @@
   };
   void read();
   setInterval(() => {
-    if (!document.hidden && card.getClientRects().length) void read();
-  }, 2000);
+    const form = get('form');
+    if (!document.hidden && !window.SDR?.ptt && card.getClientRects().length &&
+        (!saved || !form?.closest('[data-collapse-body]')?.hidden)) {
+      void read();
+    }
+  }, 5000);
 })();

@@ -15,6 +15,7 @@
  * call ptt_bridge_key() and voice_bridge_inject() directly.
  */
 #include "bridge.h"
+#include "bridge_echo.h"
 #include "rx_guard.h"
 
 #include <stdio.h>
@@ -71,7 +72,7 @@ static bridge_rx_stats_t s_rx;
 static atomic_uint s_denoise_config;
 static portMUX_TYPE s_denoise_mux = portMUX_INITIALIZER_UNLOCKED;
 static bridge_denoise_config_t s_denoise_selection;
-static uint32_t s_rx_generation;
+static uint32_t s_rx_generation = 1;
 static uint8_t s_rx_mode;
 static uint8_t s_rx_denoise_mode;
 static uint16_t s_rx_room;
@@ -106,6 +107,9 @@ static void bridge_rx_end_locked(const char *reason)
     }
     s_rx.end_ms = esp_timer_get_time() / 1000;
     if (reason) { s_rx.end_reason = reason; }
+    const uint32_t rx_ms = s_rx.end_ms >= s_rx.start_ms ? (uint32_t)(s_rx.end_ms - s_rx.start_ms) : 0;
+    const uint8_t ended_mode = s_rx_mode;
+    const char *ended_reason = s_rx.end_reason;
     const bool with_tail = s_rx_tail_pos != 0;
     if (netcom_mode() == s_rx_mode && netcom_room() == s_rx_room) {
         netcom_tx_end();
@@ -117,10 +121,11 @@ static void bridge_rx_end_locked(const char *reason)
     s_rx_tail_pos = 0;
     s_rx_tail_next_us = 0;
     s_rx_denoise_mode = 0;
-    ++s_rx_generation;
+    if (++s_rx_generation == 0) { s_rx_generation = 1; }
     ++s_rx.ends;
     ptt_trace_note(PTT_TRACE_RFNET_OFF, netcom_mode(), s_rx.ends, with_tail ? 1 : 0);
     ESP_LOGI(TAG, "RF->NET PTT end: %s", s_rx.end_reason);
+    bridge_echo_on_rx_end(ended_mode, rx_ms, ended_reason);
 }
 
 void bridge_rx_end(void)
@@ -139,6 +144,7 @@ void bridge_rx_inhibit(void)
 
 void bridge_rx_room_change(bool changing)
 {
+    if (changing) { bridge_echo_cancel(); }
     rx_tx_lock();
     s_rx_room_changing = changing;
     if (changing) { bridge_rx_end_locked("room_change"); }
@@ -147,6 +153,7 @@ void bridge_rx_room_change(bool changing)
 
 bool bridge_rf_config_begin(void)
 {
+    bridge_echo_cancel();
     rx_tx_lock();
     const bool ok = !s_rx.open && !s_rx_configuring;
     if (ok) { s_rx_configuring = true; }
@@ -485,6 +492,7 @@ void bridge_init(void)
 {
     channel_control_init();
     rx_guard_init();
+    bridge_echo_init();
     s_en = false;
     s_chan = 0;
     s_active = false;
@@ -529,6 +537,7 @@ void bridge_apply(void)
 {
     const bool want = want_active();
     rx_guard_context(netcom_mode(), want);
+    bridge_echo_context(netcom_mode(), want);
     if (want && !s_active) {
         /* Keep the operator's current radio profile. */
         /* Start unkeyed; the playback task keys up with the room audio. */
@@ -683,8 +692,11 @@ static void bridge_rx_begin_tail_locked(int64_t now, bool limit)
 
 void bridge_rx_tap(const int16_t *pcm, size_t n, bool squelch_open, bool enabled)
 {
+    if (squelch_open && enabled && bridge_echo_waiting()) {
+        bridge_echo_cancel();
+    }
     rx_tx_lock();
-    const bool inhibited = (rx_guard_blocked() & RX_GUARD_OUT_NET) != 0;
+    const bool inhibited = (rx_guard_blocked() & RX_GUARD_OUT_NET) != 0 || bridge_echo_settling();
     const bool allowed = s_active && !s_rx_configuring && sa818_cfg_tx_ready() && enabled &&
                          ptt_owner() == PTT_OWNER_NONE && !inhibited;
     uint32_t generation = s_rx_generation;

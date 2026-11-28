@@ -1,22 +1,45 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title data-hm-title="网络设置">黑猫控制面板 · 网络设置</title><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" href="/brand-icon.png"><script src="/brand.js"></script>
 <style>
-:root{color-scheme:dark}body{margin:0;background:#0e1720;color:#e0ebf3;font:15px system-ui}main{max-width:700px;margin:auto;padding:24px}h1{font-size:24px}p{line-height:1.7;color:#abbecd}label{display:block;margin-top:14px}input,select,button{font:inherit;box-sizing:border-box;padding:10px;border-radius:7px;border:1px solid #476174;background:#172c3b;color:inherit}input:not([type=checkbox]),select{width:100%}button{cursor:pointer;margin:6px 6px 6px 0}button:disabled{opacity:.45}article{padding:14px;border:1px solid #314c60;border-radius:9px;margin:12px 0}.row{display:flex;gap:12px;align-items:center}.row label{flex:1}#message{white-space:pre-wrap;color:#91dbbc;line-height:1.7}#state{white-space:pre-wrap;line-height:1.7;color:#b8d3e7}a{color:#89c8ff}
-</style><style>
-#hostPreview{margin-top:10px;font-size:13px;color:#8fa6b8}
-#hostPreview.ok{color:#7fd8a1}
-#hostError{margin-top:6px;color:#ff9b9b;min-height:1.2em;font-size:13px}
-#hostHint{margin-top:4px;font-size:12.5px;color:#7e93a6;line-height:1.7}
-.hm-modal{position:fixed;inset:0;background:rgba(4,10,16,.72);display:flex;align-items:center;justify-content:center;padding:20px;z-index:2000}
+:root{color-scheme:light;--bg:#f5f5f7;--bg-1:#ffffff;--bg-2:#f1f2f6;--idbar-bg:#f0f1f5;--line:rgba(15,23,42,.09);--line-hi:rgba(15,23,42,.18);--fg:#1d1d1f;--fg-2:#48484d;--dim:#7c7c84;--cyan:#e84e1b;--acc-soft:rgba(232,78,27,.10);--acc-bd:rgba(232,78,27,.36);--emerald:#15803d;--amber:#b36200;--rose:#d92620}
+html[data-theme="dark"],body[data-theme="dark"]{color-scheme:dark;--bg:#000000;--bg-1:#121316;--bg-2:#090a0d;--idbar-bg:#090a0d;--line:rgba(255,255,255,.10);--line-hi:rgba(255,255,255,.20);--fg:#f5f5f7;--fg-2:#b4b6be;--dim:#7a7d87;--cyan:#ff5a1f;--acc-soft:rgba(255,90,31,.16);--acc-bd:rgba(255,90,31,.45);--emerald:#30d158;--amber:#ffb340;--rose:#ff453a}
+*{box-sizing:border-box}
+html{min-height:100%;background:var(--bg)}
+body{margin:0;min-height:100vh;min-height:100dvh;background:var(--bg);color:var(--fg);font:14.5px/1.6 -apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Microsoft YaHei',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:740px;margin:auto;padding:24px 20px 44px}
+h1{font-size:23px;font-weight:800;letter-spacing:-.02em;margin:0 0 8px;display:flex;align-items:center;gap:10px}
+h2{font-size:16px;font-weight:700;margin:22px 0 10px;letter-spacing:-.01em}
+p{line-height:1.65;color:var(--fg-2);margin:8px 0}
+label{display:block;margin-top:12px;font-size:13px;font-weight:600;color:var(--fg-2)}
+input,select,button{font:inherit;box-sizing:border-box;padding:9px 12px;border-radius:9px;border:1px solid var(--line-hi);background:var(--bg-2);color:var(--fg);transition:all .14s ease}
+input:focus,select:focus{outline:none;border-color:var(--cyan);box-shadow:0 0 0 2px var(--acc-soft)}
+input:not([type=checkbox]),select{width:100%;margin-top:5px}
+input[type=checkbox]{accent-color:var(--cyan)}
+button{cursor:pointer;margin:8px 8px 4px 0;background:var(--bg-1);font-weight:600}
+button:hover:not(:disabled){border-color:var(--cyan);color:var(--cyan)}
+button#join,button#save{background:var(--acc-soft);border-color:var(--acc-bd);color:var(--cyan)}
+button#join{background:linear-gradient(135deg,#f25926 0%,#d84312 100%);border-color:transparent;color:#fff}
+button:disabled,button#join:disabled,button#save:disabled{background:var(--bg-2);border-color:var(--line);color:var(--dim);opacity:.78;cursor:not-allowed}
+form{background:var(--bg-1);border:1px solid var(--line);border-radius:16px;padding:18px 20px;box-shadow:0 10px 28px -18px rgba(15,23,42,.14)}
+article{padding:14px 16px;background:var(--bg-1);border:1px solid var(--line);border-radius:14px;margin:10px 0}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.row label{flex:1}
+#message{white-space:pre-wrap;color:var(--emerald);font-weight:600;line-height:1.65;margin:10px 0}
+#state{white-space:pre-wrap;line-height:1.65;color:var(--fg-2);background:var(--bg-1);border:1px solid var(--line);border-radius:14px;padding:14px 16px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+a{color:var(--cyan);font-weight:600;text-decoration:none}a:hover{text-decoration:underline}
+#hostPreview{margin-top:10px;font-size:13px;color:var(--dim);font-family:ui-monospace,Consolas,monospace}
+#hostPreview.ok{color:var(--emerald);font-weight:600}
+#hostError{margin-top:6px;color:var(--rose);min-height:1.2em;font-size:12.5px}
+#hostHint{margin-top:4px;font-size:12.5px;color:var(--dim);line-height:1.65}
+.hm-modal{position:fixed;inset:0;background:rgba(10,12,18,.58);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px;z-index:2000}
 .hm-modal[hidden]{display:none}
-.hm-sheet{max-width:520px;width:100%;background:#132030;border:1px solid #2b4258;border-radius:14px;padding:20px}
-.hm-sheet h2{margin:0 0 10px;font-size:19px}
-.hm-sheet p{margin:8px 0;color:#c3d4e1}
-.hm-sheet .warn{color:#ffcf8a}
-.hm-sheet .row{display:flex;gap:12px;justify-content:flex-end;margin-top:16px}
-.hm-sheet button{padding:9px 16px}
-.hm-sheet .primary{background:#2d6fa8;color:#fff;border-color:#4086c2}
-</style><body><script src="/app-control.js"></script><main>
+.hm-sheet{max-width:520px;width:100%;background:var(--bg-1);border:1px solid var(--line-hi);border-radius:16px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.28)}
+.hm-sheet h2{margin:0 0 10px;font-size:18px}
+.hm-sheet p{margin:8px 0;color:var(--fg-2)}
+.hm-sheet .warn{color:var(--amber);font-weight:600}
+.hm-sheet .row{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
+.hm-sheet button{padding:9px 16px;margin:0}
+.hm-sheet .primary{background:linear-gradient(135deg,#f25926 0%,#d84312 100%);color:#fff;border-color:transparent}
+</style><body><script>(()=>{try{const t=localStorage.getItem('heimao.panel.theme.v1')==='dark'?'dark':'light';document.documentElement.dataset.theme=t;document.body.dataset.theme=t;}catch(_){document.documentElement.dataset.theme='light';document.body.dataset.theme='light';}})();</script><script src="/app-control.js"></script><main>
 <h1><img src="/brand-icon.png" alt="" style="width:36px;height:36px;border-radius:10px;vertical-align:middle;margin-right:10px">黑猫控制面板 · 网络设置</h1><p>黑猫互联 · 黑猫智能手台</p><p>支持保存多个路由器及手机热点。当前 Wi-Fi 正常时保持连接；断开后自动查找已保存网络，连续 60 秒未取得地址则重新开放配网热点。</p>
 <p>同一手机配网并开热点时：先连接手台热点提交资料，收到“已保存”后退出手台热点，开启手机的 <b>2.4 GHz 共享热点</b>。手台会继续寻找该热点。旧网络档案保留，失败后可回到配网。</p>
 <div id="state">读取网络状态…</div>

@@ -34,6 +34,7 @@ bool audio_codec_ready(void);
  * which doubles as proof that an I2C write+read round trip really happened. */
 esp_err_t audio_codec_set_volume(int volume);
 esp_err_t audio_codec_get_volume(int *volume);
+int       audio_codec_cached_volume(void);
 
 /*
  * Microphone capture gain (ES8311 REG16): index 0..7 -> 0/6/12/18/24/30/36/42 dB.

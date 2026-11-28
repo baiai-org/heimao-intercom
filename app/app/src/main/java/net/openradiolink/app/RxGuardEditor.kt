@@ -50,13 +50,12 @@ import kotlinx.coroutines.withContext
         LaunchedEffect(ready){if(!ready)open=false}
         fun changeTime(ms:Int){text=RxGuardRules.format(ms.coerceIn(1,60000),inMs);error=""}
         fun nudge(direction:Int){runCatching{RxGuardRules.delay(text,inMs)}.onSuccess{changeTime(it+direction*step)}.onFailure{error=it.message ?: "时间无效"}}
-        ModalBottomSheet(sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),onDismissRequest={if(!saving)open=false}) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.94f).padding(bottom=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
-                .imePadding().padding(horizontal=22.dp).padding(bottom=14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        GlassModalBottomSheet(onDismissRequest={if(!saving)open=false}) {
+            Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 Text("发射后接收抑制",style=MaterialTheme.typography.headlineSmall)
                 Text("${if(mode==1)"公网直连" else "网络中继"} · 固定时间方案",color=secondary)
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment=Alignment.CenterVertically){Switch(enabled,{enabled=it;error=""},enabled=!saving);Text("启用保护",Modifier.padding(start=10.dp))}
+                Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically){LiquidSwitch(enabled,{enabled=it;error=""},enabled=!saving,activeColor=blue);Text("启用保护",Modifier.padding(start=10.dp))}
                     OutlinedTextField(text,{text=it;error=""},label={Text(if(inMs)"保护时间 · 毫秒" else "保护时间 · 秒")},
                         supportingText={Text(if(inMs)"1–60000，整数毫秒" else "0.001–60.000，最多三位小数")},singleLine=true,
                         keyboardOptions=KeyboardOptions(keyboardType=if(inMs)KeyboardType.Number else KeyboardType.Decimal),

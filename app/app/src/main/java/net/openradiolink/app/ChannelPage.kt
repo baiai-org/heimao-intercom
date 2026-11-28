@@ -43,26 +43,37 @@ import org.json.JSONObject
         items(visible,key={it.optInt("i").toString()+RadioUiRules.channelKey(it)}){c->
             val index=c.optInt("i",channels.indexOf(c));val compatible=c.optBoolean("compatible",true)
             val position=visible.indexOf(c)
-            Surface(color=panel,shape=RoundedCornerShape(topStart=if(position==0)20.dp else 0.dp,topEnd=if(position==0)20.dp else 0.dp,bottomStart=if(position==visible.lastIndex)20.dp else 0.dp,bottomEnd=if(position==visible.lastIndex)20.dp else 0.dp)) {
-                Column(Modifier.fillMaxWidth().padding(horizontal=14.dp)) {
-                    if(position>0)HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
-                    Row(Modifier.fillMaxWidth().heightIn(min=84.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Text((index+1).toString().padStart(2,'0'),fontSize=13.sp,color=secondary,modifier=Modifier.width(24.dp))
-                        Column(Modifier.weight(1f).clickable{selected=c}.padding(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                            Text(c.optString("name"),fontSize=16.sp,lineHeight=23.sp)
-                            Text("${RadioUiRules.displayFrequency(c.value("rx"))} · ${c.optString("band")}",fontSize=13.sp,lineHeight=19.sp,color=secondary)
-                            if(c.value("rx")!=c.value("tx"))Text("发射 ${RadioUiRules.displayFrequency(c.value("tx"))}",fontSize=12.sp,lineHeight=18.sp,color=secondary)
+            val isActive=RadioUiRules.displayFrequency(c.value("rx"))==RadioUiRules.displayFrequency(s.status.value("freq.rx")) &&
+                RadioUiRules.displayFrequency(c.value("tx"))==RadioUiRules.displayFrequency(s.status.value("freq.tx"))
+            GlassSurface(
+                shape=RoundedCornerShape(18.dp),
+                accentBorder=if(isActive)blue else null,
+                modifier=Modifier.padding(bottom=10.dp),
+            ) {
+                Row(Modifier.fillMaxWidth().heightIn(min=78.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.width(3.5.dp).height(50.dp).background(if(isActive)blue else androidx.compose.ui.graphics.Color.Transparent,RoundedCornerShape(topEnd=3.dp,bottomEnd=3.dp)))
+                    Row(Modifier.weight(1f).padding(start=10.dp,end=12.dp,top=10.dp,bottom=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Text((index+1).toString().padStart(2,'0'),fontSize=12.5.sp,fontFamily=FontFamily.Monospace,fontWeight=FontWeight.Bold,color=if(isActive)blue else secondary,modifier=Modifier.width(24.dp))
+                        Column(Modifier.weight(1f).clickable{selected=c},verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                Text(c.optString("name"),fontSize=15.5.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,modifier=Modifier.weight(1f,fill=false))
+                                if(isActive)Surface(color=MaterialTheme.colorScheme.primaryContainer,shape=RoundedCornerShape(5.dp)) {
+                                    Text("当前",fontSize=10.sp,fontWeight=FontWeight.Bold,color=blue,modifier=Modifier.padding(horizontal=6.dp,vertical=1.dp))
+                                }
+                            }
+                            Text("${RadioUiRules.displayFrequency(c.value("rx"))} MHz · ${c.optString("band")}",fontSize=12.5.sp,fontFamily=FontFamily.Monospace,color=secondary)
+                            if(c.value("rx")!=c.value("tx"))Text("发射 ${RadioUiRules.displayFrequency(c.value("tx"))} MHz",fontSize=11.5.sp,fontFamily=FontFamily.Monospace,color=secondary)
                             if(!compatible)Text("频段不兼容",color=amber,style=MaterialTheme.typography.bodySmall)
                         }
                         IconButton(onClick={favorite(c)}){Icon(if(RadioUiRules.channelKey(c) in favorites)Icons.Default.Star else Icons.Default.StarBorder,"${if(RadioUiRules.channelKey(c) in favorites)"取消收藏" else "收藏"} ${c.optString("name")}",tint=if(RadioUiRules.channelKey(c) in favorites)blue else secondary,modifier=Modifier.size(18.dp))}
-                        FilledTonalButton(onClick={manager.action(p.id){channel("load",index);manager.message("已应用 ${c.optString("name")}")}},enabled=s.connected&&!s.maintenance&&compatible,shape=RoundedCornerShape(15.dp),contentPadding=PaddingValues(horizontal=15.dp,vertical=10.dp),modifier=Modifier.heightIn(min=48.dp)){Text("应用",fontSize=14.sp)}
+                        FilledTonalButton(onClick={manager.action(p.id){channel("load",index);manager.message("已应用 ${c.optString("name")}")}},enabled=s.connected&&!s.maintenance&&compatible,shape=RoundedCornerShape(11.dp),contentPadding=PaddingValues(horizontal=14.dp,vertical=8.dp),modifier=Modifier.heightIn(min=42.dp)){Text(if(isActive)"已用" else "应用",fontSize=13.5.sp)}
                     }
                 }
             }
         }
     }
-    selected?.let{c->ModalBottomSheet(sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),onDismissRequest={selected=null}) {
-        Column(Modifier.fillMaxWidth().padding(bottom=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()).verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=32.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+    selected?.let{c->GlassModalBottomSheet(onDismissRequest={selected=null}) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
             Text(c.optString("name"),style=MaterialTheme.typography.headlineSmall)
             Text("接收 ${RadioUiRules.displayFrequency(c.value("rx"))} MHz\n发射 ${RadioUiRules.displayFrequency(c.value("tx"))} MHz",fontFamily=FontFamily.Monospace)
             Text("${c.optString("band")} · ${if(c.optInt("bw")==0)"12.5 kHz" else "25 kHz"}\n静噪 ${c.value("sq")} · 音量 ${c.value("vol")} · ${if(c.optInt("pwr")==0)"低功率" else "高功率"}\n发射亚音 ${c.value("txt")} · 接收亚音 ${c.value("rxt")}",color=secondary)
@@ -75,8 +86,8 @@ import org.json.JSONObject
         var name by remember(c){mutableStateOf(if(edit)c.optString("name") else "")}
         var error by remember(c){mutableStateOf("")};var saving by remember(c){mutableStateOf(false)}
         LaunchedEffect(s.connected,s.maintenance){if(!s.connected||s.maintenance)saving=false}
-        ModalBottomSheet(sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),onDismissRequest={if(!saving)naming=null}) {
-            Column(Modifier.fillMaxWidth().padding(bottom=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()).imePadding().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=32.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+        GlassModalBottomSheet(onDismissRequest={if(!saving)naming=null}) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                 Text(if(edit)"更改信道名称" else "保存当前参数",style=MaterialTheme.typography.headlineSmall)
                 if(!edit)Text("将 ${p.displayName} 的当前频率、亚音、带宽、音量和功率保存到手台。",color=secondary)
                 OutlinedTextField(name,{name=it;error=""},label={Text("信道名称")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!saving,isError=error.isNotBlank(),supportingText={Text("${name.toByteArray(Charsets.UTF_8).size} / 23 UTF-8 字节")})

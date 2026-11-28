@@ -45,7 +45,8 @@ function runtime() {
     setTimeout: (fn, ms) => {const id = ++state.id; state.timers.set(id, {fn, ms}); return id;},
     clearTimeout: id => state.timers.delete(id),
   });
-  vm.runInContext(part('function radioDisplayFrequency(', 'function radioFrequency(') +
+  vm.runInContext(part('/* SA818S / AT1846S RF RSSI', 'function log(') +
+    part('function radioDisplayFrequency(', 'function radioFrequency(') +
     part('const PANEL_READ_PATHS', 'const clockZone =') +
     part('const diagButton =', '/*\n * Factory reset:') +
     part('let tonesReady', 'function showSub()') +
@@ -148,5 +149,27 @@ function runtime() {
   assert.equal(r.logs.filter(x => x[0].includes('已连接')).length, 2);
   assert.equal(r.requests.filter(x => x.url === '/api/channels').length, 1);
   assert.equal(r.requests.filter(x => x.url === '/api/ctcss').length, 1);
-  console.log('PASS: truthful connection, serial table startup, bounded retries/body timeout, shared channel read, reconnect recovery and no PTT/write replay');
+
+  /* r11-131: AbortController timeout on /api/status must report readable Chinese
+   * timeout message (never "signal is aborted without reason") and tolerate a
+   * single transient blip while online before logging an error. */
+  r = runtime();
+  r.now = 20000;
+  assert.equal(await r.refresh(), true);
+  await r.finish(r.loadPanelLists());
+  r.fetch = (url, options) => new Promise((resolve, reject) => {
+    options.signal.addEventListener('abort', () => {
+      const err = new Error('signal is aborted without reason');
+      err.name = 'AbortError';
+      reject(err);
+    }, {once: true});
+  });
+  r.now += 3000;
+  assert.equal(await r.finish(r.refresh()), false);
+  assert.equal(r.logs.filter(x => x[0].includes('状态读取失败')).length, 0, 'first transient timeout should not spam error log');
+  r.now += 3000;
+  assert.equal(await r.finish(r.refresh()), false);
+  assert(r.logs.some(x => x[0].includes('状态读取失败：/api/status: 请求超时（8 秒）')), 'second timeout logs readable message: ' + JSON.stringify(r.logs));
+  assert(!r.logs.some(x => x[0].includes('signal is aborted without reason')), 'raw abort message must never leak');
+  console.log('PASS: truthful connection, serial table startup, bounded retries/body timeout, readable status timeout, shared channel read, reconnect recovery and no PTT/write replay');
 })().catch(error => {console.error(error); process.exitCode = 1;});

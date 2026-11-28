@@ -225,7 +225,16 @@ esp_err_t audio_codec_get_volume(int *volume)
     if (!s_ready) {
         return ESP_ERR_INVALID_STATE;
     }
-    return es8311_voice_volume_get(s_codec, volume);
+    const esp_err_t err = es8311_voice_volume_get(s_codec, volume);
+    if (err == ESP_OK && volume) {
+        s_volume = *volume;
+    }
+    return err;
+}
+
+int audio_codec_cached_volume(void)
+{
+    return s_volume >= 0 ? s_volume : 0;
 }
 
 esp_err_t audio_codec_mute(bool mute)

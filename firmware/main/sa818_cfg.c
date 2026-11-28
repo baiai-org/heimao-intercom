@@ -92,6 +92,9 @@ static atomic_uint s_cfg_revision = 1, s_applied_revision, s_apply_stage, s_appl
 static atomic_int s_apply_error;
 static atomic_bool s_recovery_pending;
 static atomic_uint s_refresh_generation, s_refresh_done;
+static portMUX_TYPE s_cache_mux = portMUX_INITIALIZER_UNLOCKED;
+static sa818_cfg_t s_cached_cfg;
+static bool s_cached_valid;
 static bool station_busy(void);
 
 void sa818_cfg_status(sa818_cfg_status_t *out)
@@ -262,7 +265,23 @@ esp_err_t sa818_cfg_load(sa818_cfg_t *cfg)
     /* RX low-cut trial uses ESP32 filtering only, including profiles saved
      * during the module-high-pass trial. Do not rewrite the stored blob. */
     if (cfg->filter_highpass == 0) { cfg->filter_highpass = 1; }
+    portENTER_CRITICAL(&s_cache_mux);
+    s_cached_cfg = *cfg;
+    s_cached_valid = true;
+    portEXIT_CRITICAL(&s_cache_mux);
     return ESP_OK;
+}
+
+void sa818_cfg_cached(sa818_cfg_t *cfg)
+{
+    if (!cfg) { return; }
+    portENTER_CRITICAL(&s_cache_mux);
+    const bool valid = s_cached_valid;
+    if (valid) { *cfg = s_cached_cfg; }
+    portEXIT_CRITICAL(&s_cache_mux);
+    if (!valid) {
+        (void)sa818_cfg_load(cfg);
+    }
 }
 
 static esp_err_t store_profile(const sa818_cfg_t *cfg)
@@ -273,6 +292,12 @@ static esp_err_t store_profile(const sa818_cfg_t *cfg)
     e = nvs_set_blob(h, NVS_KEY, cfg, sizeof(*cfg));
     if (e == ESP_OK) { e = nvs_commit(h); }
     nvs_close(h);
+    if (e == ESP_OK && cfg) {
+        portENTER_CRITICAL(&s_cache_mux);
+        s_cached_cfg = *cfg;
+        s_cached_valid = true;
+        portEXIT_CRITICAL(&s_cache_mux);
+    }
     return e;
 }
 
@@ -494,6 +519,9 @@ esp_err_t sa818_cfg_reset(void)
             if (e == ESP_OK) { e = nvs_commit(h); }
             nvs_close(h);
             if (e == ESP_OK) {
+                portENTER_CRITICAL(&s_cache_mux);
+                s_cached_valid = false;
+                portEXIT_CRITICAL(&s_cache_mux);
                 atomic_fetch_add(&s_cfg_revision, 1); atomic_store(&s_applied_revision, 0);
                 atomic_store(&s_recovery_pending, false);
                 atomic_store(&s_refresh_done, atomic_load(&s_refresh_generation));

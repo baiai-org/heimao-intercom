@@ -55,6 +55,8 @@ esp_err_t sa818_cfg_set_power(bool high, char *log, size_t log_len);
 /* NVS-backed load/save.  Load falls back to the defaults when the namespace is
  * empty or the stored blob is the wrong size. */
 esp_err_t sa818_cfg_load(sa818_cfg_t *cfg);
+/* Lock-free/RAM cached snapshot for high-frequency /api/status reads. */
+void sa818_cfg_cached(sa818_cfg_t *cfg);
 
 /*
  * Send the whole profile to the module and check the ACKs.

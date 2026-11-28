@@ -55,10 +55,10 @@ import java.util.Date
             save(profile,next,name.ifBlank{profile?.displayName ?: url.host},connect)
         }catch(e:Exception){error=e.message ?: "地址无效"}
     }
-    ModalBottomSheet(onDismissRequest=dismiss,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
-      Column(Modifier.fillMaxWidth().fillMaxHeight(.94f).padding(bottom=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()).imePadding().padding(horizontal=24.dp).padding(bottom=16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+    GlassModalBottomSheet(onDismissRequest=dismiss) {
+      Column(Modifier.fillMaxWidth().padding(horizontal=24.dp).padding(bottom=16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         Text(if(profile==null)"添加设备" else "访问入口",style=MaterialTheme.typography.headlineSmall)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         if(profile==null)OutlinedTextField(name,{name=it},label={Text("设备名称（可选）")},singleLine=true,modifier=Modifier.fillMaxWidth())
         Choice("接入方式",mode,listOf("LAN" to "路由器局域网","HOTSPOT" to "本机热点","PUBLIC" to "用户公网入口","SETUP" to "手台配网热点")){mode=it}
         OutlinedTextField(label,{label=it},label={Text("入口备注")},singleLine=true,modifier=Modifier.fillMaxWidth())
@@ -125,9 +125,9 @@ import java.util.Date
                 Text("发射预加重",style=MaterialTheme.typography.bodyLarge)
                 Text("+6 dB/倍频程（1.2 kHz 起）；对端是商业手台时保持开启",color=secondary,style=MaterialTheme.typography.bodySmall)
             }
-            Switch(checked=s.status.value("txpre")=="1",
+            LiquidSwitch(checked=s.status.value("txpre")=="1",
                 onCheckedChange={on->if(s.connected&&!s.maintenance)manager.action(p.id){set("txpre",if(on)"1" else "0")}},
-                enabled=s.connected&&!s.maintenance)
+                enabled=s.connected&&!s.maintenance,activeColor=blue)
         }
         Text("上次发射峰值：送入 "+s.status.value("sdr.rawpk")+" / 送出 "+s.status.value("sdr.outpk")+
              " / 削顶 "+s.status.value("sdr.clip")+"（满刻度 32767，发一次话后刷新）",
@@ -147,6 +147,37 @@ import java.util.Date
         Text(tail?.description(tails) ?: "正在读取尾音设置…", color=secondary)
         Parameter(manager,p,s,"tail","尾音类型",s.status.value("tail.id"),tails.mapIndexed{i,t->i.toString() to t})
         Parameter(manager,p,s,"tail_modes","应用范围",s.status.value("tail.modes"),listOf("1" to "本地","2" to "公网直连","4" to "网络中继","3" to "本地与直连","5" to "本地与中继","6" to "直连与中继","7" to "所有模式"))
+        val gainDb = tail?.gainDb
+        if (gainDb != null) {
+            var draftGain by remember(p.id, gainDb) { mutableFloatStateOf(gainDb.toFloat()) }
+            val ready = s.connected && !s.maintenance
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("尾音音量", modifier = Modifier.weight(1f))
+                Text(TailSettings.formatGain(draftGain.toInt()), color = blue)
+                TextButton(
+                    onClick = {
+                        draftGain = 0f
+                        manager.action(p.id) { set("tail_gain_db", "0") }
+                    },
+                    enabled = ready && gainDb != 0,
+                ) { Text("0 dB") }
+            }
+            LiquidSlider(
+                value = draftGain,
+                onValueChange = { draftGain = it },
+                valueRange = TailSettings.GAIN_MIN_DB.toFloat()..TailSettings.GAIN_MAX_DB.toFloat(),
+                steps = TailSettings.GAIN_MAX_DB - TailSettings.GAIN_MIN_DB - 1,
+                enabled = ready,
+                bipolarZero = true,
+                onValueChangeFinished = {
+                    val db = draftGain.toInt().coerceIn(TailSettings.GAIN_MIN_DB, TailSettings.GAIN_MAX_DB)
+                    manager.action(p.id) { set("tail_gain_db", db.toString()) }
+                },
+            )
+            Text("范围 −24 dB ～ +6 dB（步进 1 dB，默认 0 dB），对本地、网络、桥接及试听均生效。", color = secondary, style = MaterialTheme.typography.bodySmall)
+        } else if (tail != null) {
+            Text("当前固件暂不支持尾音音量调节，升级配套固件后可用。", color = secondary, style = MaterialTheme.typography.bodySmall)
+        }
         if (tail != null && tail.customSeconds > 0) Text("自定义音频 ${tail.customSeconds} 秒",color=secondary)
         FlowRow {OutlinedButton(onClick={manager.action(p.id){stopListening();set("tail_preview",s.status.value("tail.id"))}},enabled=s.connected&&!s.maintenance&&s.status.optJSONObject("tail")?.optInt("id",0)!=0){Text("本机试听")}
             TextButton(onClick={manager.action(p.id){set("tail_preview","0")}}){Text("停止试听")}
@@ -261,7 +292,7 @@ import java.util.Date
         OutlinedTextField(password,{password=it;passwordChanged=true},label={Text(if(editing==null)"Wi-Fi 密码，开放网络留空" else "新密码，留空保持原密码")},modifier=Modifier.fillMaxWidth(),visualTransformation=PasswordVisualTransformation())
         if(editing!=null)TextButton(onClick={password="";passwordChanged=true}){Text(if(passwordChanged&&password.isEmpty())"将保存为开放网络" else "清除原密码，设为开放网络")}
         OutlinedTextField(priority,{priority=it},label={Text("优先级 −100..100")},modifier=Modifier.fillMaxWidth(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
-        Row(verticalAlignment=Alignment.CenterVertically){Switch(autoJoin,{autoJoin=it});Text("允许自动连接")}
+        Row(verticalAlignment=Alignment.CenterVertically){LiquidSwitch(autoJoin,{autoJoin=it},activeColor=blue);Spacer(Modifier.width(10.dp));Text("允许自动连接")}
         /* Saving a profile writes the domain too, so it must pass the same
          * duplicate-name confirmation as the domain button. */
         FlowRow {OutlinedButton(onClick={pendingSave={
@@ -347,6 +378,7 @@ import java.util.Date
             Text("当前射频：RX ${RadioUiRules.displayFrequency(s.status.value("freq.rx"))} / TX ${RadioUiRules.displayFrequency(s.status.value("freq.tx"))} MHz。选择信道会立即应用；桥接开启时，信道库与实体切信道会同步桥接选择。",color=secondary,style=MaterialTheme.typography.bodySmall)
         }
         RxGuardEditor(manager,p,s,active)
+        BridgeEchoEditor(manager,p,s,active)
     }
 }
 
@@ -418,7 +450,7 @@ private fun copyToClipboard(context:android.content.Context,text:String) {
             if(np.hubOffline)Surface(color=MaterialTheme.colorScheme.errorContainer,shape=RoundedCornerShape(8.dp)) {
                 Text("枢纽离线 ${np.hubQuietSeconds} s",color=red,fontSize=12.sp,modifier=Modifier.padding(horizontal=8.dp,vertical=2.dp))
             }
-            Switch(checked=np.hub,onCheckedChange={on->manager.action(p.id){set("np2p_hub",if(on)"1" else "0")}},enabled=enabled)
+            LiquidSwitch(checked=np.hub,onCheckedChange={on->manager.action(p.id){set("np2p_hub",if(on)"1" else "0")}},enabled=enabled,activeColor=violet)
         }
         Text(np.roleText,color=secondary,style=MaterialTheme.typography.bodySmall)
         Text("一组只开启一台枢纽，其他成员关闭此开关并连接枢纽；房间号与密钥须一致。开关只控制转发，不会自动添加对端。",color=secondary,style=MaterialTheme.typography.bodySmall)
@@ -496,10 +528,8 @@ private fun copyToClipboard(context:android.content.Context,text:String) {
     var error by remember{mutableStateOf("")}
     val nameBytes=peer.toByteArray(Charsets.UTF_8).size
     val np=Np2pState.parse(s.status);val longNames=np.labelsVersion>=1
-    ModalBottomSheet(sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),onDismissRequest=dismiss) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.7f)
-            .padding(bottom=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
-            .imePadding().padding(horizontal=22.dp).padding(bottom=14.dp),
+    GlassModalBottomSheet(onDismissRequest=dismiss) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=22.dp).padding(bottom=14.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Text("添加直连对端",style=MaterialTheme.typography.headlineSmall)
             OutlinedTextField(peer,{peer=it;error=""},label={Text(if(longNames)"对端名称，最多24字符" else "对端名称，最多7字节")},singleLine=true,modifier=Modifier.fillMaxWidth())
@@ -644,7 +674,7 @@ private fun copyToClipboard(context:android.content.Context,text:String) {
                 Text("锁屏或划掉任务后保持连接与收听；被系统回收时由 START_STICKY 重启服务并重连上一台手台。",
                     color=secondary,style=MaterialTheme.typography.bodySmall)
             }
-            Switch(persistent,{on->persistent=on;manager.setPersistentForeground(on)})
+            LiquidSwitch(persistent,{on->persistent=on;manager.setPersistentForeground(on)},activeColor=green)
         }
         TextButton(onClick=appSettings){Text("打开应用信息与权限")}
     }

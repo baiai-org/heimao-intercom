@@ -107,9 +107,8 @@ internal fun TxTimeoutSetting(
     val status = listOfNotNull(feedback.takeIf { it.isNotEmpty() },
         current?.let { "未保存 · 当前生效 $it 秒" }?.takeIf { draft != null }).joinToString(" · ")
 
-    ModalBottomSheet(sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true), onDismissRequest={ if (!saving) open=false }) {
-        Column(Modifier.fillMaxWidth().padding(bottom=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
-            .imePadding().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=20.dp),
+    GlassModalBottomSheet(onDismissRequest={ if (!saving) open=false }) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=20.dp),
             verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text("发射超时", style=MaterialTheme.typography.headlineSmall)
             OutlinedTextField(text, { value ->

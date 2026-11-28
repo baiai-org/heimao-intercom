@@ -14,17 +14,28 @@
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function request(path, body, timeout = 8000) {
     const d = identity || await window.ORLControl.identity;
-    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
-    try {
-      const response = await fetch(path, {method:body ? 'POST':'GET', cache:'no-store', signal:controller.signal,
-        headers:{'Content-Type':'application/json','X-ORL-Device':d.device_id}, ...(body ? {body:JSON.stringify(body)} : {})});
-      const data = await response.json();
-      if (!response.ok || data.ok === false) {
-        const error = new Error(data.err || 'HTTP '+response.status); error.data = data; throw error;
-      }
-      if (data.device_id && data.device_id !== d.device_id) throw Error('设备身份已变化，请重新连接');
-      return data;
-    } finally { clearTimeout(timer); }
+    const run = async () => {
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeout);
+      try {
+        const response = await fetch(path, {method:body ? 'POST':'GET', cache:'no-store', signal:controller.signal,
+          headers:{'Content-Type':'application/json','X-ORL-Device':d.device_id}, ...(body ? {body:JSON.stringify(body)} : {})});
+        const data = await response.json();
+        if (!response.ok || data.ok === false) {
+          const error = new Error(data.err || 'HTTP '+response.status); error.data = data; throw error;
+        }
+        if (data.device_id && data.device_id !== d.device_id) throw Error('设备身份已变化，请重新连接');
+        return data;
+      } catch (e) {
+        if (timedOut && (e?.name === 'AbortError' || /aborted/i.test(String(e?.message || '')))) {
+          throw new Error('请求超时');
+        }
+        throw e;
+      } finally { clearTimeout(timer); }
+    };
+    if (!body && typeof window.ORLPanelReadQueue === 'function') return window.ORLPanelReadQueue(run);
+    return run();
   }
   function note(text, bad = false) {
     if (el('maintenanceMessage')) { el('maintenanceMessage').textContent=text; el('maintenanceMessage').style.color=bad?'#f87171':''; }
@@ -57,6 +68,7 @@
       data.restart_waiting?'已到点，等待写入结束或 BOOT 松开':
       data.next_restart_utc>0?'下次重启 '+showTime(data.next_restart_utc):'等待校时后安排重启';
     el('maintenanceState').textContent=schedule+' · '+(busyText[data.busy] || data.busy)+' · 连续空闲 '+(data.idle_s || 0)+'秒';
+    window.ORLCollapse?.setMeta?.('maintenance', schedule);
     el('maintenanceClock').textContent=(clockLabels[data.clock_state] || '校时状态未知')+
       ' · 最近校时 '+showTime(data.last_sync_utc)+'（北京时间）';
     const result={not_run:'尚未执行',reclaimed:'已回收过期资源',nothing_to_reclaim:'无需清理'};
@@ -65,6 +77,9 @@
       ' · 上次检查：'+(data.last_cleanup_uptime_s ? '启动后'+data.last_cleanup_uptime_s+'秒':'尚未执行')+
       ' · 内部可用 '+data.internal_free+'字节 / 最大连续 '+data.internal_largest+'字节 · PSRAM可用 '+data.psram_free+'字节'+
       ' · 最近启动：'+({manual:'手动重启',scheduled:'定时重启',factory:'恢复出厂',update:'在线更新',other:'上电或其他原因'}[data.last_reboot] || '未知');
+    if (el('maintenanceUptime') && window._panelUptimeText) {
+      el('maintenanceUptime').textContent = '运行时间与可用内存：' + window._panelUptimeText;
+    }
     if (!data.ready) note('维护配置读取失败，已停止自动维护，请检查诊断。', true);
     setControls();
   }
@@ -134,12 +149,20 @@
       '<div class="row"><label for="maintenanceTime">重启时间</label><input id="maintenanceTime" type="time" value="04:00" step="60"></div>'+
       '<p class="hint">按北京时间到点重启，当前通联会结束。正在升级或写入文件时顺延。</p>'+
       '<div class="row"><button id="maintenanceSave" class="pri" type="button">保存维护设置</button><button id="maintenanceReload" type="button">重新读取</button><button id="maintenanceCleanNow" type="button">立即检查并回收</button></div></div>'+
-      '<p id="maintenanceState" role="status">正在读取…</p><p id="maintenanceClock" class="hint"></p><p id="maintenanceMessage" role="status"></p><p id="maintenanceStats" class="hint" style="overflow-wrap:anywhere"></p>';
+      '<p id="maintenanceState" role="status">正在读取…</p><p id="maintenanceClock" class="hint"></p><p id="maintenanceMessage" role="status"></p><p id="maintenanceStats" class="hint" style="overflow-wrap:anywhere"></p><p id="maintenanceUptime" class="hint" style="font-family:var(--mono);font-variant-numeric:tabular-nums"></p>';
     el('log').closest('.card').append(card);
+    if (el('maintenanceUptime') && window._panelUptimeText) {
+      el('maintenanceUptime').textContent = '运行时间与可用内存：' + window._panelUptimeText;
+    }
+    window.ORLCollapse?.card?.('maintenance', card, {
+      title: '设备自动维护与重启',
+      defaultOpen: false,
+      onToggle: open => { if (open) refresh(); }
+    });
     const button=document.createElement('button');button.id='maintenanceReboot';button.type='button';button.className='warn-btn';button.textContent='重启本机';
-    button.style.cssText='min-height:48px;padding:10px 16px;font-size:16px;white-space:nowrap';el('panelLayoutToggle').after(button);button.onclick=reboot;
+    el('panelLayoutToggle').after(button);button.onclick=reboot;
     if (el('facWipe')) el('facWipe').onclick=factoryReset;
-    const style=document.createElement('style');style.textContent='#maintenanceDays{display:flex;gap:8px 14px;flex-wrap:wrap;margin:8px 0}#maintenanceBox input[type=time]{max-width:130px}#maintenanceBox label{white-space:normal}#maintenanceBox .row{flex-wrap:wrap}#maintenanceBox .row>label{flex:0 0 90px;min-width:90px}#maintenanceBox button{min-height:44px}#maintenanceBox{margin-top:16px}#maintenanceBox input[type=checkbox]{width:18px;height:18px;vertical-align:middle}';document.head.append(style);
+    const style=document.createElement('style');style.textContent='#maintenanceDays{display:flex;gap:8px 14px;flex-wrap:wrap;margin:8px 0}#maintenanceBox input[type=time]{max-width:130px}#maintenanceBox label{white-space:normal}#maintenanceBox .row{flex-wrap:wrap}#maintenanceBox .row>label{flex:0 0 90px;min-width:90px}#maintenanceForm button{min-height:38px;padding:6px 14px}#maintenanceBox{margin-top:12px}#maintenanceBox input[type=checkbox]{width:18px;height:18px;vertical-align:middle}';document.head.append(style);
     el('maintenanceForm').addEventListener('input',()=>{dirty=true;note('有未保存的维护设置');});
     el('maintenanceReload').onclick=()=>{if(saving || waitingBoot)return;dirty=false;refresh();};
     el('maintenanceSave').onclick=async()=>{
@@ -161,7 +184,13 @@
       try{render(await request('/api/maintenance',{op:'cleanup'}));note('检查完成。');}
       catch(e){note('未执行回收：'+e.message,true);}finally{saving=false;setControls();}
     };
-    setControls();refresh();setInterval(refresh,10000);
+    setControls();refresh();
+    setInterval(()=>{
+      if(document.hidden || window.SDR?.ptt) return;
+      const form=el('maintenanceForm');
+      if(current?.boot_id && (!form || !form.getClientRects().length)) return;
+      refresh();
+    },15000);
   }
   function mountOnlineUpdate() {
     const card=el('onlineUpdate');
@@ -184,7 +213,13 @@
       notes.textContent=data.notes || '';
       install.hidden=later.hidden=data.install!==true;
       check.disabled=data.state==='rebooting';
+      window.ORLCollapse?.setMeta?.('online_update', data.install===true ? '有新版可安装' : (text[data.state] || text.waiting));
     }
+    window.ORLCollapse?.card?.('online_update', card, {
+      title: '手台在线更新',
+      defaultOpen: false,
+      onToggle: open => { if (open) update(); }
+    });
     async function update(op) {
       if (active || (op && !state)) return;
       active=true;check.disabled=install.disabled=true;
@@ -203,7 +238,14 @@
     };
     later.onclick=()=>{if(state){laterHash=state.sha256;render(state);}};
     update();
-    setInterval(()=>{if(document.visibilityState!=='hidden')update();},5000);
+    let updateTicks=0;
+    setInterval(()=>{
+      if(document.visibilityState==='hidden' || window.SDR?.ptt) return;
+      const busyState=state && ['checking','downloading','staging','waiting_idle','install_wait','rebooting'].includes(state.state);
+      if(!busyState && (++updateTicks % 6 !== 0)) return;
+      if(!busyState && state && !card.getClientRects().length) return;
+      update();
+    },5000);
   }
   function validateName(name) {
     if ([...name].length>24 || new TextEncoder().encode(name).length>96 || /[\u0000-\u001f\u007f-\u009f]/u.test(name)) throw Error('名称最多24个字符/96字节，不能包含控制字符');
@@ -215,9 +257,9 @@
     },
     edit(peer,revision) {
       if (el('peerLabelDialog')) return;
-      const dialog=document.createElement('dialog');dialog.id='peerLabelDialog';dialog.style.cssText='width:min(430px,90vw);box-sizing:border-box;background:#142333;color:#eef5ff;border:1px solid #52768d;border-radius:14px;padding:22px';
-      dialog.innerHTML='<form><h3>修改对端名称</h3><p id="peerLabelAddress" style="overflow-wrap:anywhere"></p><label for="peerLabelInput">名称（最多24字符，留空恢复默认）</label><input id="peerLabelInput" maxlength="96" style="box-sizing:border-box;width:100%;margin:12px 0;font-size:16px">'+
-        '<p id="peerLabelError" role="status" style="color:#f87171"></p><div style="display:flex;gap:12px"><button id="peerLabelSave" class="pri" type="submit">保存</button><button type="button" id="peerLabelCancel">取消</button></div></form>';
+      const dialog=document.createElement('dialog');dialog.id='peerLabelDialog';dialog.style.cssText='width:min(430px,90vw);box-sizing:border-box;background:var(--bg-1,#ffffff);color:var(--fg,#1d1d1f);border:1px solid var(--line-hi,rgba(15,23,42,.18));border-radius:16px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.22)';
+      dialog.innerHTML='<form><h3 style="margin:0 0 8px">修改对端名称</h3><p id="peerLabelAddress" style="overflow-wrap:anywhere;color:var(--dim,#7c7c84);font-size:12.5px"></p><label for="peerLabelInput" style="font-size:13px">名称（最多24字符，留空恢复默认）</label><input id="peerLabelInput" maxlength="96" style="box-sizing:border-box;width:100%;margin:10px 0;font-size:15px">'+
+        '<p id="peerLabelError" role="status" style="color:var(--rose,#d92620);font-size:12.5px"></p><div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" id="peerLabelCancel">取消</button><button id="peerLabelSave" class="pri" type="submit">保存</button></div></form>';
       document.body.append(dialog);el('peerLabelAddress').textContent=peer.ip?(peer.ip.includes(':')?'['+peer.ip+']':peer.ip)+':'+peer.port:'经枢纽转发';
       el('peerLabelInput').value=peer.name || '';el('peerLabelCancel').onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();
       dialog.querySelector('form').onsubmit=async event=>{

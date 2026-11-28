@@ -67,10 +67,8 @@ private fun toneLabel(code:String,tones:List<Pair<String,String>>):String = when
             "ctcss" -> tone.ifBlank{tones.firstOrNull()?.first ?: "0001"}
             else -> code.ifBlank{codes.firstOrNull() ?: "023"}+if(inverted)"I" else "N"
         }
-        ModalBottomSheet(sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),onDismissRequest={if(!saving)open=false}) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.92f)
-                .padding(bottom=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
-                .imePadding().padding(horizontal=22.dp).padding(bottom=14.dp),
+        GlassModalBottomSheet(onDismissRequest={if(!saving)open=false}) {
+            Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=14.dp),
                 verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 Text(label,style=MaterialTheme.typography.headlineSmall)
                 Text("当前：${toneLabel(current,tones)}",color=secondary)
@@ -85,7 +83,7 @@ private fun toneLabel(code:String,tones:List<Pair<String,String>>):String = when
                             contentPadding=PaddingValues(horizontal=6.dp,vertical=10.dp)){Text(t,style=MaterialTheme.typography.labelMedium,maxLines=1)}
                     }
                 }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState())) {
                     when(kind) {
                         "ctcss" -> tones.forEach{(id,title)->ToneRow(title,selected=tone.ifBlank{compose()}==id){tone=id}}
                         "dcs" -> codes.forEach{c->ToneRow("DCS "+c,selected=code.ifBlank{compose().dropLast(1)}==c){code=c}}
@@ -93,7 +91,7 @@ private fun toneLabel(code:String,tones:List<Pair<String,String>>):String = when
                     }
                 }
                 if(kind=="dcs") Row(verticalAlignment=Alignment.CenterVertically) {
-                    Switch(inverted,{inverted=it},enabled=!saving)
+                    LiquidSwitch(inverted,{inverted=it},enabled=!saving,activeColor=blue)
                     Text(if(inverted)"反相 I" else "正相 N",modifier=Modifier.padding(start=8.dp))
                 }
                 if(error.isNotBlank())Text(error,color=red)

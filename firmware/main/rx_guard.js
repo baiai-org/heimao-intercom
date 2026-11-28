@@ -88,23 +88,24 @@
         const sources = mask('sources'), outputs = mask('outputs'), en = get('enabled').checked ? 1 : 0;
         const value = encode(en, ms, sources, outputs);
         busy = true;
-        for (const c of root.querySelectorAll('input,select,button')) c.disabled = true;
+        for (const c of root.querySelectorAll('input,select,button')) if (!c.dataset?.collapseKey) c.disabled = true;
         const result = await send(mode === 1 ? 'rx_guard_p2p' : 'rx_guard_relay', value);
         if (!result || !result.ok) throw Error(result && result.err || '保存失败，请重试');
         lastStatus = {en, ms, sources, outputs};
         dirty = false;
         message('已保存；' + (en ? '下一次射频发射结束后生效' : '已关闭保护'));
       } catch (e) { message(e.message); }
-      finally { busy = false; for (const c of root.querySelectorAll('input,select,button')) c.disabled = !known; }
+      finally { busy = false; for (const c of root.querySelectorAll('input,select,button')) if (!c.dataset?.collapseKey) c.disabled = !known; }
     };
     return {sync(st) {
       const rg = st.rx_guard, c = rg && rg[mode === 1 ? 'p2p' : 'relay'];
       known = !!(rg && rg.version === 1 && c);
       get('form').hidden = false;
-      if (!busy) for (const control of root.querySelectorAll('input,select,button')) control.disabled = !known;
+      if (!busy) for (const control of root.querySelectorAll('input,select,button')) if (!control.dataset?.collapseKey) control.disabled = !known;
       get('state').textContent = !known ? (lastStatus ? '状态暂缺 · 保留上次设置' : rg && rg.version !== 1 ? '设置版本暂不兼容' : '等待保护配置') :
         st.intercom && st.intercom.mode === mode && rg.blocked ? '保护中 · 剩余约 ' + formatDelay(rg.remaining_ms, 's') + ' 秒' :
         c.en ? (st.bridge && st.bridge.active && st.intercom && st.intercom.mode === mode ? '已启用 · 等待发射结束' : '已启用 · 桥接未就绪') : '已关闭';
+      window.ORLCollapse?.setMeta?.('rx_guard_' + mode, get('state').textContent);
       if (known && !busy) {
         lastStatus = c;
         if (!dirty) fill(c);

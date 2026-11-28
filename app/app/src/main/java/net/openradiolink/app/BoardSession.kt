@@ -343,6 +343,7 @@ class BoardSession(
             }
             "tail" -> check(acceptTail(response).id == value.toInt()) { "尾音类型回读不一致" }
             "tail_modes" -> check(acceptTail(response).modes == value.toInt()) { "尾音应用模式回读不一致" }
+            "tail_gain_db" -> check(acceptTail(response).gainDb == value.toInt()) { "尾音音量回读不一致" }
             "tail_custom_del" -> {
                 val confirmed = acceptTail(response)
                 check(confirmed.id != 8 && confirmed.customSeconds == 0.0) { "尾音删除未确认" }

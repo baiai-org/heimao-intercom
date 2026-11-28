@@ -200,9 +200,11 @@ static void denoise_worker(void *arg)
 static bool prepare_worker(void)
 {
     /* Control tasks serialize preparation, and no active route exists until
-     * this handle and its workspace have been published. DSP never writes flash. */
+     * this handle and its workspace have been published. DSP never writes flash.
+     * Pin to Core 1 (prio 6, below monitor/talk prio 12 and playout prio 8) so
+     * TX/RX SpeexDSP never preempts Core 0 HTTPS/spectrum responses. */
     return s_worker || xTaskCreatePinnedToCoreWithCaps(denoise_worker, "denoise", 4096,
-        NULL, 6, &s_worker, tskNO_AFFINITY, PSRAM_CAPS) == pdPASS;
+        NULL, 6, &s_worker, 1, PSRAM_CAPS) == pdPASS;
 }
 
 static void wake_worker(void) { xTaskNotifyGive(s_worker); }

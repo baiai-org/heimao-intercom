@@ -141,9 +141,10 @@
         fill = 0;
         current.anchor = null;
       }
+      const stampLag = Math.max(0, (now - stamp) | 0);
       let clockAdjusted = false;
       if (count) {
-        const measured = elapsed + current.clockOffset - ((now - stamp) >>> 0) - segmentEnd / (sampleRate / 1000);
+        const measured = elapsed + current.clockOffset - stampLag - segmentEnd / (sampleRate / 1000);
         if (current.anchor === null) current.anchor = measured;
         else if (Math.abs(measured - current.anchor) > 8) {
           current.anchor += Math.max(-4, Math.min(4, (measured - current.anchor) / 8));
@@ -154,10 +155,11 @@
       const started = performance.now();
       const output = count ? rows(pcm, current.anchor + first / (sampleRate / 1000), first) : [];
       const fftMs = output.length ? (performance.now() - started) / output.length : 0;
+      const actualReboot = current.boot !== null && current.boot !== boot;
       current.boot = boot;
       current.generation = generation;
       current.after = first + count;
-      current.selection = null;
+      current.selection = actualReboot ? current.desiredSelection : null;
       reply(current, output, {boot, generation, mask, path, clockAdjusted,
         gap: gap || !!(flags & 2) || !!gapSamples,
         missing: gapSamples || (gap && first > previous ? first - previous : 0),
@@ -168,7 +170,7 @@
         overrun: !!(flags & 1),
         bridgeSession, bridgeDirection, bridgeActive: !!(flags & 8),
         gapFirst, gapEnd, gapSamples, gapReason,
-        sourceLag: count ? ((now - stamp) >>> 0) + (segmentEnd - first - count) / (sampleRate / 1000) : 0});
+        sourceLag: count ? stampLag + (segmentEnd - first - count) / (sampleRate / 1000) : 0});
       return {mask, behind: latest - current.after};
     }
 
@@ -177,10 +179,12 @@
       const started = performance.now();
       const controller = new AbortController();
       current.controller = controller;
-      const timeout = setTimeout(() => controller.abort(), 900);
+      /* 2.5 s timeout avoids prematurely aborting a slightly delayed TX reply
+       * and forcing a ~470 ms TLS re-handshake on the board's HTTPS server. */
+      const timeout = setTimeout(() => controller.abort(), 2500);
       const query = new URLSearchParams({after: current.after, generation: current.generation});
       if (current.selection !== null) query.set('select', current.selection);
-      let interval = 100;
+      let interval = 140;
       try {
         const response = await fetch('/api/audio_spectrum?' + query, {cache:'no-store', signal:controller.signal});
         if (!response.ok) throw new Error(response.status === 503 ? 'busy' : 'network');
@@ -190,13 +194,13 @@
         const {mask, behind} = decode(buffer, current, performance.timeOrigin + performance.now(), elapsed);
         current.errors = 0;
         current.lastGood = performance.now();
-        interval = behind ? 0 : mask ? 100 : 240;
+        interval = behind ? 0 : mask ? 140 : 240;
       } catch (error) {
         if (session !== current) return;
         const reason = error.message === 'format' || error.message === 'busy' ? error.message : 'network';
-        const persistent = ++current.errors > 1 && performance.now() - current.lastGood >= 1000;
+        const persistent = ++current.errors >= 2 && performance.now() - current.lastGood >= 1500;
         reply(current, [], {fault: reason, problem: persistent ? reason : null});
-        interval = Math.min(800, 200 * current.errors);
+        interval = Math.min(800, 150 * current.errors);
       } finally {
         clearTimeout(timeout);
         if (session === current) {
@@ -226,7 +230,7 @@
       session = null;
       fill = 0;
       if (data.type === 'stop') return;
-      session = {mode: data.type, epoch: data.epoch, selection: data.selection,
+      session = {mode: data.type, epoch: data.epoch, selection: data.selection, desiredSelection: data.selection,
         generation: 0, boot: null, boardNow: null, clockRtt: Infinity, clockOffset: 0, after: 0, anchor: null,
         errors: 0, lastGood: performance.now()};
       if (session.mode === 'radio') void read(session);
@@ -275,6 +279,13 @@
   const history = Array(ringSize).fill(null);
   const occupied = Array(historyCount).fill(null);
   let active = 'surface';
+  let sizeMode = 'normal';
+  let pipWindow = null;
+  let pipPlaceholder = null;
+  let videoPip = null;
+  let compositeCanvas = null;
+  let compositeCtx = null;
+  let dragState = null;
   let columns = 0;
   let mesh = null;
   let head = 0;
@@ -795,6 +806,16 @@
     output.drawImage(frame, 0, 0);
     layer.hidden = !prepared;
     root.dataset.rendering = kind;
+    if (videoPip && compositeCanvas && compositeCtx) {
+      if (compositeCanvas.width !== canvas.width || compositeCanvas.height !== canvas.height) {
+        compositeCanvas.width = canvas.width;
+        compositeCanvas.height = canvas.height;
+      }
+      compositeCtx.fillStyle = '#080e1c';
+      compositeCtx.fillRect(0, 0, compositeCanvas.width, compositeCanvas.height);
+      if (prepared) compositeCtx.drawImage(layer, 0, 0);
+      compositeCtx.drawImage(canvas, 0, 0);
+    }
     return true;
   }
 
@@ -815,7 +836,10 @@
   let mode = 'radio';
   let epoch = 0;
   let available = -1;
-  let selection = null;
+  let selection = '0';
+  let selectInteracting = false;
+  let selectInitialized = false;
+  const pathOptions = new Map();
   let animation = 0;
   let idleTimer = 0;
   let lastDraw = 0;
@@ -856,7 +880,7 @@
   }
 
   function visible() {
-    return onScreen && !document.hidden && root.getClientRects().length > 0;
+    return onScreen && !document.hidden && canvas.getClientRects().length > 0;
   }
 
   function updateProblem(now = performance.now()) {
@@ -867,21 +891,48 @@
     errorLabel.hidden = !message;
   }
 
-  function source(mask, path, message) {
-    if (mask !== available) {
-      available = mask;
-      const options = [];
-      for (let p = 1; p < pathNames.length; ++p) {
-        if (mask & (1 << p)) options.push(new Option(pathNames[p], String(p)));
-      }
-      pathSelect.replaceChildren(new Option('自动跟随', '0'), ...options);
-      pathSelect.hidden = options.length < 2;
+  function initPathSelect() {
+    if (selectInitialized) return;
+    selectInitialized = true;
+    const autoOpt = new Option('来源：自动跟随', '0');
+    pathOptions.set(0, autoOpt);
+    const items = [autoOpt];
+    for (let p = 1; p < pathNames.length; ++p) {
+      const opt = new Option(pathNames[p], String(p));
+      pathOptions.set(p, opt);
+      items.push(opt);
     }
-    if (document.activeElement !== pathSelect && pathSelect.value !== String(path || 0)) {
-      pathSelect.value = String(path || 0);
+    pathSelect.replaceChildren(...items);
+    pathSelect.value = selection;
+    pathSelect.hidden = false;
+  }
+
+  function updatePathLabels(activeMask) {
+    if (selectInteracting || document.activeElement === pathSelect) return;
+    if (activeMask === available) return;
+    available = activeMask;
+    for (let p = 1; p < pathNames.length; ++p) {
+      const opt = pathOptions.get(p);
+      if (!opt) continue;
+      const text = (activeMask & (1 << p)) ? '● ' + pathNames[p] : pathNames[p];
+      if (opt.textContent !== text) opt.textContent = text;
     }
-    sourceLabel.hidden = !pathSelect.hidden;
-    const label = message || pathNames[path] || '等待语音';
+  }
+
+  function source(activeMask, path, message, showSelect = true) {
+    initPathSelect();
+    if (!selectInteracting && document.activeElement !== pathSelect) {
+      if (pathSelect.hidden !== !showSelect) pathSelect.hidden = !showSelect;
+      if (showSelect && pathSelect.value !== selection) pathSelect.value = selection;
+      updatePathLabels(showSelect ? activeMask : 0);
+    }
+    sourceLabel.hidden = false;
+    let label = message || pathNames[path] || '等待语音';
+    const picked = Number(selection) || 0;
+    if (showSelect && picked > 0 && pathNames[picked]) {
+      if (!path) label = (message ? message + ' · ' : '') + '已选 ' + pathNames[picked];
+      else if (path !== picked) label = pathNames[path] + '（优先 ' + pathNames[picked] + '）';
+    }
     if (sourceLabel.textContent !== label) sourceLabel.textContent = label;
   }
 
@@ -898,22 +949,26 @@
     if (transition === '正在切换音源' && info?.key === acceptedSource &&
         row.at >= transitionStarted - rowMs) transition = '';
     if (mode === 'playback') {
-      source(0, 0, playbackSound ? '浏览器收听' : '浏览器收听 · 暂无播放音频');
+      source(0, 0, playbackSound ? '浏览器收听' : '浏览器收听 · 暂无播放音频', false);
+      return;
+    }
+    if (mode === 'microphone' || mode === 'releasing') {
+      source(0, 0, presentedSource?.message || '浏览器麦克风预览', false);
       return;
     }
     const idle = mode === 'radio' && !captureActive && !transition &&
       lastRow && now - lastRow.at > lead + 250;
     if (idle || (!lastRow && mode === 'radio' && !captureActive && radioKnown)) {
-      source(0, 0, '守听中 · 暂无语音');
+      source(0, 0, '守听中 · 暂无语音', true);
     } else {
       const path = presentedSource?.path || 0;
-      source(mode === 'radio' && mask ? mask | (path ? 1 << path : 0) : 0,
-        path, presentedSource?.message);
+      const activeMask = (mask || 0) | (path ? 1 << path : 0);
+      source(activeMask, path, presentedSource?.message, true);
     }
   }
 
   function advance(now, elapsed) {
-    gridTime = now - (mode === 'playback' ? rowMs + 20 : lead);
+    gridTime = now - (mode === 'playback' ? rowMs + 20 : mode === 'microphone' ? rowMs + 30 : lead);
     let target = gridTime;
     const expected = mode === 'microphone' || (mode === 'radio' && captureActive);
     const waiting = expected && lastRow && target - lastRow.at >= rowMs;
@@ -928,6 +983,22 @@
     }
     playhead = Math.max(playhead, Math.min(target, playhead + Math.max(elapsed * 2, rowMs)));
     if (!Number.isFinite(playhead)) playhead = target;
+  }
+
+  function rafWin() {
+    return pipWindow && !pipWindow.closed ? pipWindow : window;
+  }
+
+  function schedulePaint() {
+    const win = rafWin();
+    animation = win.requestAnimationFrame(paint);
+  }
+
+  function cancelPaint() {
+    if (!animation) return;
+    try { window.cancelAnimationFrame(animation); } catch (_) {}
+    try { pipWindow?.cancelAnimationFrame?.(animation); } catch (_) {}
+    animation = 0;
   }
 
   function paint() {
@@ -965,7 +1036,7 @@
         updateProblem();
       }
     }
-    if (live) animation = requestAnimationFrame(paint);
+    if (live) schedulePaint();
     else idleTimer = setTimeout(() => {
       idleTimer = 0;
       redraw(false);
@@ -976,7 +1047,7 @@
     forceDraw ||= force;
     clearTimeout(idleTimer);
     idleTimer = 0;
-    if (!animation && visible()) animation = requestAnimationFrame(paint);
+    if (!animation && visible()) schedulePaint();
   }
 
   function received({data}) {
@@ -1007,9 +1078,9 @@
       if (data.rtt >= 250) record('fetch-delay', {ms:Math.round(data.rtt)});
       if (data.rows.length) {
         stats.fftMs = data.fftMs;
-        const target = Math.max(200, Math.min(280, 155 + data.rtt * 0.8));
+        const target = Math.max(200, Math.min(340, 155 + data.rtt * 0.85));
         const queued = lastRow ? lastRow.at - playhead : lead;
-        lead += Math.max(-2, Math.min(4, target + (queued < rowMs ? 20 : 0) - lead));
+        lead += Math.max(-2, Math.min(6, target + (queued < rowMs ? 25 : 0) - lead));
       }
     }
     if (data.clockAdjusted) ++stats.clockAdjustments;
@@ -1023,9 +1094,11 @@
     if (data.samples) stats.samples += data.samples;
     if (streamProblem) { streamProblem = ''; updateProblem(); }
     if (data.boot !== undefined && !data.path) { candidate = null; return; }
+    const bridgePath = data.path === 3 || data.path === 4 || data.path === 7 || data.path === 10;
+    const bridgeKey = data.bridgeSession && (data.bridgeActive || bridgePath) ? data.bridgeSession : 0;
     const key = mode === 'playback' ? 'playback/' + receiveTurn :
       data.boot === undefined ? 'mic/' + micTurn :
-        data.boot + '/' + data.path + '/' + (data.bridgeActive ? data.bridgeSession : 0);
+        data.boot + '/' + data.path + '/' + bridgeKey;
     const stream = key + '/' + (data.generation ?? data.epoch);
     const info = {key, path:data.path || 0, message:mode === 'playback' ? '浏览器收听' :
       data.boot === undefined ? '浏览器麦克风预览' : ''};
@@ -1034,7 +1107,7 @@
       if (candidate?.stream !== stream) candidate = {stream, samples:0, rows:[]};
       candidate.samples += data.samples || 0;
       candidate.rows.push(...rows);
-      const minimum = data.bridgeActive ? 2048 : 2560;
+      const minimum = (data.bridgeActive || bridgePath) ? 2048 : 2560;
       if (!candidate.rows.length || (acceptedSource && data.boot !== undefined &&
           Number(selection) !== data.path && candidate.samples < minimum)) return;
       rows = candidate.rows;
@@ -1086,8 +1159,8 @@
     if (!visible()) {
       stop();
       clearTimeout(idleTimer);
-      cancelAnimationFrame(animation);
-      idleTimer = animation = 0;
+      cancelPaint();
+      idleTimer = 0;
       lastCommit = 0;
       holdStarted = null;
       return;
@@ -1101,7 +1174,162 @@
     redraw();
   }
 
+  const sizeButtons = [...root.querySelectorAll('[data-size]')];
+  function updateSizeButtons() {
+    root.dataset.size = sizeMode;
+    for (const btn of sizeButtons) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.size === sizeMode));
+    }
+  }
+  function closeVideoPip() {
+    if (!videoPip) return;
+    const { video, stream } = videoPip;
+    videoPip = null;
+    if (document.pictureInPictureElement === video) {
+      document.exitPictureInPicture?.().catch(() => {});
+    }
+    stream?.getTracks?.().forEach(t => t.stop());
+    video?.remove();
+    compositeCanvas = compositeCtx = null;
+  }
+  function closeDocPip() {
+    if (!pipWindow) return;
+    const win = pipWindow;
+    pipWindow = null;
+    if (pipPlaceholder?.parentNode) {
+      pipPlaceholder.parentNode.insertBefore(root, pipPlaceholder);
+      pipPlaceholder.remove();
+    }
+    pipPlaceholder = null;
+    root.style.left = root.style.top = root.style.right = root.style.bottom = '';
+    root.style.width = root.style.height = '';
+    try { if (!win.closed) win.close(); } catch (_) {}
+  }
+  function clearFloatStyle() {
+    root.style.left = root.style.top = root.style.right = root.style.bottom = '';
+    root.style.width = root.style.height = '';
+  }
+  async function setSize(next) {
+    if (next === sizeMode && next !== 'normal') next = 'normal';
+    if (sizeMode === 'fullscreen' && document.fullscreenElement === root) {
+      try { await document.exitFullscreen?.(); } catch (_) {}
+    }
+    closeDocPip();
+    closeVideoPip();
+    clearFloatStyle();
+    sizeMode = next;
+    updateSizeButtons();
+    if (next === 'fullscreen') {
+      try {
+        const req = root.requestFullscreen || root.webkitRequestFullscreen;
+        if (!req) throw Error('unsupported');
+        await req.call(root);
+      } catch (_) {
+        sizeMode = 'webfull';
+        updateSizeButtons();
+      }
+    } else if (next === 'float') {
+      if (window.documentPictureInPicture?.requestWindow) {
+        try {
+          const win = await window.documentPictureInPicture.requestWindow({ width: 540, height: 320 });
+          for (const st of document.querySelectorAll('style')) {
+            const copy = win.document.createElement('style');
+            copy.textContent = st.textContent;
+            win.document.head.append(copy);
+          }
+          const curTheme = document.body.dataset.theme || 'light';
+          win.document.documentElement.dataset.theme = curTheme;
+          win.document.body.dataset.theme = curTheme;
+          win.document.body.style.cssText = 'margin:0;background:var(--bg-1,#ffffff);color:var(--fg,#1d1d1f);height:100vh;display:flex;flex-direction:column;';
+          pipPlaceholder = document.createElement('div');
+          pipPlaceholder.style.display = 'none';
+          root.parentNode?.insertBefore(pipPlaceholder, root);
+          win.document.body.append(root);
+          pipWindow = win;
+          root.dataset.size = 'docpip';
+          win.addEventListener('pagehide', () => {
+            if (pipWindow === win) {
+              closeDocPip();
+              sizeMode = 'normal';
+              updateSizeButtons();
+              sync();
+            }
+          });
+          sync();
+          return;
+        } catch (_) { /* fall through to video PiP or in-page float */ }
+      }
+      if (document.pictureInPictureEnabled && HTMLCanvasElement.prototype.captureStream) {
+        try {
+          compositeCanvas = document.createElement('canvas');
+          compositeCanvas.width = Math.max(320, canvas.width || 480);
+          compositeCanvas.height = Math.max(180, canvas.height || 260);
+          compositeCtx = compositeCanvas.getContext('2d');
+          const stream = compositeCanvas.captureStream(25);
+          const video = document.createElement('video');
+          video.muted = true; video.playsInline = true; video.srcObject = stream;
+          video.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;';
+          document.body.append(video);
+          videoPip = { video, stream };
+          redraw(true);
+          await video.play();
+          await video.requestPictureInPicture();
+          video.addEventListener('leavepictureinpicture', () => {
+            closeVideoPip();
+            if (sizeMode === 'float') { sizeMode = 'normal'; updateSizeButtons(); sync(); }
+          }, { once: true });
+          sync();
+          return;
+        } catch (_) { closeVideoPip(); }
+      }
+      /* Fallback: draggable & resizable in-page floating window */
+      root.dataset.size = 'float';
+    }
+    sync();
+  }
+  for (const btn of sizeButtons) {
+    btn.addEventListener('click', () => { void setSize(btn.dataset.size); });
+  }
+  document.addEventListener('fullscreenchange', () => {
+    if (sizeMode === 'fullscreen' && document.fullscreenElement !== root) {
+      sizeMode = 'normal';
+      updateSizeButtons();
+      sync();
+    }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && (sizeMode === 'webfull' || sizeMode === 'float')) {
+      void setSize('normal');
+    }
+  });
+  const headerEl = root.querySelector('header');
+  if (headerEl) {
+    headerEl.addEventListener('pointerdown', e => {
+      if (root.dataset.size !== 'float' || e.target.closest('button,select,input')) return;
+      const rect = root.getBoundingClientRect();
+      dragState = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+      root.style.right = 'auto'; root.style.bottom = 'auto';
+      root.style.left = rect.left + 'px'; root.style.top = rect.top + 'px';
+      headerEl.setPointerCapture?.(e.pointerId);
+    });
+    headerEl.addEventListener('pointermove', e => {
+      if (!dragState) return;
+      const x = Math.max(0, Math.min(window.innerWidth - 120, e.clientX - dragState.dx));
+      const y = Math.max(0, Math.min(window.innerHeight - 60, e.clientY - dragState.dy));
+      root.style.left = x + 'px'; root.style.top = y + 'px';
+    });
+    headerEl.addEventListener('pointerup', () => { dragState = null; });
+    headerEl.addEventListener('pointercancel', () => { dragState = null; });
+  }
+  updateSizeButtons();
+
   window.ORLAudioSpectrum = {
+    sync,
+    setSize,
+    setCollapsed(collapsed) {
+      if (collapsed && sizeMode !== 'normal') void setSize('normal');
+      sync();
+    },
     listen(on, preview) {
       if (listening === on) return;
       stop();
@@ -1169,8 +1397,19 @@
     }
   };
 
+  initPathSelect();
+  const markInteracting = () => { selectInteracting = true; };
+  pathSelect.addEventListener('pointerdown', markInteracting);
+  pathSelect.addEventListener('mousedown', markInteracting);
+  pathSelect.addEventListener('focus', markInteracting);
+  pathSelect.addEventListener('blur', () => {
+    selectInteracting = false;
+    updatePathLabels(mode === 'radio' ? ((mask || 0) | (presentedSource?.path ? 1 << presentedSource.path : 0)) : 0);
+  });
   pathSelect.onchange = () => {
-    selection = pathSelect.value;
+    selection = pathSelect.value || '0';
+    selectInteracting = false;
+    available = -1;
     stop();
     sync();
   };

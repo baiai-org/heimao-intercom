@@ -92,11 +92,34 @@ static tail_config_t s_config = {
     .version = TAIL_STATE_VERSION, .file = 0,
     .id = TAIL_OFF, .modes = TAIL_MODE_ALL,
 };
+static atomic_int s_gain_db = TAIL_GAIN_DEFAULT_DB;
 static tail_clip_t s_clip;
 static StaticSemaphore_t s_write_storage;
 static SemaphoreHandle_t s_write_lock;
 static portMUX_TYPE s_tail_mux = portMUX_INITIALIZER_UNLOCKED;
 static atomic_bool s_storing;
+
+/* Q15 linear gain multipliers for -24 dB .. +6 dB (1 dB step, 32768 = 0 dB). */
+static const int32_t s_tail_gain_q15[TAIL_GAIN_MAX_DB - TAIL_GAIN_MIN_DB + 1] = {
+    2068, 2320, 2603, 2920, 3277, 3677, 4125, 4629,
+    5193, 5827, 6538, 7336, 8231, 9235, 10362, 11627,
+    13045, 14637, 16423, 18427, 20675, 23198, 26029, 29205,
+    32768, 36766, 41252, 46286, 51934, 58271, 65381,
+};
+
+static void apply_tail_gain(int16_t *buf, size_t n, int db)
+{
+    if (!buf || !n || db == 0) { return; }
+    if (db < TAIL_GAIN_MIN_DB) { db = TAIL_GAIN_MIN_DB; }
+    if (db > TAIL_GAIN_MAX_DB) { db = TAIL_GAIN_MAX_DB; }
+    const int32_t mul = s_tail_gain_q15[db - TAIL_GAIN_MIN_DB];
+    for (size_t i = 0; i < n; ++i) {
+        int32_t v = ((int32_t)buf[i] * mul + (buf[i] >= 0 ? 16384 : -16384)) / 32768;
+        if (v > 32767) { v = 32767; }
+        else if (v < -32768) { v = -32768; }
+        buf[i] = (int16_t)v;
+    }
+}
 
 /* ------------------------------------------------------- built-in synth */
 
@@ -396,6 +419,13 @@ static void load_config(void)
     } else {
         ESP_LOGW(TAG, "tail settings could not be read");
     }
+    int8_t gain = TAIL_GAIN_DEFAULT_DB;
+    if (nvs_get_i8(h, "gain_db", &gain) == ESP_OK &&
+        gain >= TAIL_GAIN_MIN_DB && gain <= TAIL_GAIN_MAX_DB) {
+        atomic_store(&s_gain_db, (int)gain);
+    } else {
+        atomic_store(&s_gain_db, TAIL_GAIN_DEFAULT_DB);
+    }
     nvs_close(h);
 }
 
@@ -556,6 +586,7 @@ void tail_status(int mode, tail_status_t *out)
     portENTER_CRITICAL(&s_tail_mux);
     *out = (tail_status_t){
         .id = s_config.id, .modes = s_config.modes,
+        .gain_db = (int8_t)atomic_load(&s_gain_db),
         .custom_samples = s_clip.samples, .custom_play_samples = s_clip.audible,
         .enabled = mode >= 0 && mode <= 2 && (s_config.modes & (1u << mode)) &&
                    tail_samples_locked(s_config.id) != 0,
@@ -615,6 +646,33 @@ esp_err_t tail_set(int id)
 {
     if (id < TAIL_OFF || id >= TAIL_COUNT) { return ESP_ERR_INVALID_ARG; }
     return save_selection(id, -1);
+}
+
+int tail_gain_db_get(void)
+{
+    return atomic_load(&s_gain_db);
+}
+
+esp_err_t tail_gain_db_set(int db)
+{
+    if (db < TAIL_GAIN_MIN_DB || db > TAIL_GAIN_MAX_DB) { return ESP_ERR_INVALID_ARG; }
+    if (!s_write_lock) { return ESP_ERR_INVALID_STATE; }
+    xSemaphoreTake(s_write_lock, portMAX_DELAY);
+    esp_err_t err = ESP_OK;
+    if (atomic_load(&s_gain_db) != db) {
+        nvs_handle_t h;
+        err = nvs_open("tail", NVS_READWRITE, &h);
+        if (err == ESP_OK) {
+            err = nvs_set_i8(h, "gain_db", (int8_t)db);
+            if (err == ESP_OK) { err = nvs_commit(h); }
+            nvs_close(h);
+        }
+        if (err == ESP_OK) {
+            atomic_store(&s_gain_db, db);
+        }
+    }
+    xSemaphoreGive(s_write_lock);
+    return err;
 }
 
 /* Reserve the idle output only during the file switch and settings write. */
@@ -1095,6 +1153,7 @@ size_t tail_fetch(int id, size_t pos, int16_t *buf, size_t n)
             memcpy(buf, s_clip.pcm + s_clip.offset + pos, n * sizeof(int16_t));
         }
         portEXIT_CRITICAL(&s_tail_mux);
+        if (n) { apply_tail_gain(buf, n, atomic_load(&s_gain_db)); }
         return n;
     }
     const size_t total = s_len[id];
@@ -1108,6 +1167,7 @@ size_t tail_fetch(int id, size_t pos, int16_t *buf, size_t n)
         return 0;
     }
     memcpy(buf, &s_pool[s_off[id] + pos], n * sizeof(int16_t));
+    apply_tail_gain(buf, n, atomic_load(&s_gain_db));
     return n;
 }
 

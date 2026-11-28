@@ -125,7 +125,74 @@ int main(void)
     audio_spectrum_read(48640, gen, false, SPECTRUM_AUTO, reply);
     assert(read_le32(reply + 8) == gen && read_le32(reply + 48) & REPLY_OVERRUN);
     assert(read_le32(reply + 56) == 1);
-    puts("PASS: routing, ring wrap, 960 samples preserved across a 20 ms miss, 1200 ms catch-up and lease recovery");
+    /* r11-131: delayed HTTP poll (> ACTIVE_MS) with dual-path TX must NOT
+     * ping-pong path/generation or overflow 192-slot PSRAM tap queue. */
+    audio_spectrum_read(0, 0, true, SPECTRUM_AUTO, reply);
+    clock_ms += 400;
+    audio_spectrum_tap(SPECTRUM_MIC_MQTT, block, 256);
+    audio_spectrum_tap(SPECTRUM_MIC_RF, block, 256);
+    audio_spectrum_read(0, 0, false, SPECTRUM_AUTO, reply);
+    const uint32_t tx_gen = read_le32(reply + 8);
+    assert(read_le32(reply + 36) == SPECTRUM_MIC_RF);
+    const uint32_t tx_after = read_le32(reply + 28);
+    const uint32_t ovf_before = read_le32(reply + 40);
+    for (unsigned frame = 0; frame < 40; ++frame) {
+        clock_ms += 16; /* 640 ms total (> ACTIVE_MS) before reading */
+        audio_spectrum_tap(SPECTRUM_MIC_MQTT, block, 256);
+        audio_spectrum_tap(SPECTRUM_MIC_RF, block, 256);
+    }
+    audio_spectrum_read(tx_after, tx_gen, false, SPECTRUM_AUTO, reply);
+    assert(read_le32(reply + 8) == tx_gen);
+    assert(read_le32(reply + 36) == SPECTRUM_MIC_RF);
+    assert(read_le32(reply + 40) == ovf_before);
+    assert(read_le32(reply + 28) == tx_after + 40 * 256);
+    /* r11-131: bursty 240 ms remote-TX gap (< PAUSE_MS=360) must NOT create
+     * a false GAP_TIME_PAUSE or increment pauses. */
+    const uint32_t pauses_before = read_le32(reply + 56);
+    const uint32_t next_after = read_le32(reply + 28);
+    clock_ms += 240;
+    audio_spectrum_tap(SPECTRUM_MIC_RF, block, 320);
+    audio_spectrum_read(next_after, tx_gen, false, SPECTRUM_AUTO, reply);
+    assert(read_le32(reply + 8) == tx_gen);
+    assert((read_le32(reply + 48) & REPLY_GAP) == 0);
+    assert(read_le32(reply + 56) == pauses_before);
+    /* r11-132: MQTT analog bridge RF->MQTT + concurrent RF_SPEAKER with 260 ms
+     * HTTP poll delay (> ACTIVE_MS=180, <= PAUSE_MS=360) and catch-up read must
+     * keep REPLY_BRIDGE asserted without dropping or splitting the stream. */
+    audio_spectrum_read(0, 0, true, SPECTRUM_AUTO, reply);
+    clock_ms += 400;
+    const uint32_t bridge_sess = 1; /* first over after boot uses non-zero session */
+    for (unsigned frame = 0; frame < 4; ++frame) {
+        clock_ms += 16;
+        audio_spectrum_tap_session(SPECTRUM_RF_MQTT, bridge_sess, block, 256);
+        audio_spectrum_tap(SPECTRUM_RF_SPEAKER, block, 256);
+    }
+    audio_spectrum_read(0, 0, false, SPECTRUM_AUTO, reply);
+    const uint32_t br_gen = read_le32(reply + 8);
+    const uint32_t br_after = read_le32(reply + 28);
+    assert(read_le32(reply + 36) == SPECTRUM_RF_MQTT);
+    assert((read_le32(reply + 48) & REPLY_BRIDGE) != 0);
+    assert(read_le32(reply + 64) == bridge_sess && read_le32(reply + 84) == 1);
+    /* Simulate 260 ms poll stall after last RF->MQTT block: REPLY_BRIDGE stays set. */
+    clock_ms += 260;
+    audio_spectrum_read(br_after, br_gen, false, SPECTRUM_AUTO, reply);
+    assert(read_le32(reply + 8) == br_gen);
+    assert(read_le32(reply + 36) == SPECTRUM_RF_MQTT);
+    assert((read_le32(reply + 48) & REPLY_BRIDGE) != 0);
+    /* Simulate 500 ms stall with buffered bridge catch-up samples (> PAUSE_MS):
+     * returning buffered bridge PCM still keeps REPLY_BRIDGE set. */
+    clock_ms += 16;
+    for (unsigned frame = 0; frame < 10; ++frame) {
+        clock_ms += 16;
+        audio_spectrum_tap_session(SPECTRUM_RF_MQTT, bridge_sess, block, 256);
+        audio_spectrum_tap(SPECTRUM_RF_SPEAKER, block, 256);
+    }
+    clock_ms += 500;
+    audio_spectrum_read(br_after, br_gen, false, SPECTRUM_AUTO, reply);
+    assert(read_le32(reply + 32) > 0);
+    assert(read_le32(reply + 36) == SPECTRUM_RF_MQTT);
+    assert((read_le32(reply + 48) & REPLY_BRIDGE) != 0);
+    puts("PASS: routing, ring wrap, 960 samples preserved across a 20 ms miss, 1200 ms catch-up, lease recovery, delayed dual-path TX, burst gap tolerance and MQTT bridge REPLY_BRIDGE stability");
     return 0;
 }
 """

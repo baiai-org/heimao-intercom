@@ -16,17 +16,18 @@
   identity.catch(() => {});
 
   const bar = document.createElement('div');
-  bar.style.cssText='position:sticky;top:0;z-index:1000;display:flex;gap:10px;align-items:center;padding:4px 12px;background:rgba(10,16,26,.9);border-bottom:1px solid #23384c;font:12.5px system-ui;color:#9fb3c6';
+  bar.id = 'orlIdBar';
+  bar.style.cssText='position:sticky;top:0;z-index:1000;display:flex;gap:10px;align-items:center;padding:5px 16px;background:var(--idbar-bg,#f0f1f5);border-bottom:1px solid var(--line,rgba(15,23,42,.09));font:12px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",system-ui,sans-serif;color:var(--dim,#7c7c84)';
   const status = document.createElement('span');
   status.style.cssText='flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
   status.textContent='连接中…';
   const net = document.createElement('a'); net.href='/setup'; net.textContent='网络管理';
-  net.style.cssText='color:#89c8ff;text-decoration:none;white-space:nowrap';
+  net.style.cssText='color:var(--cyan,#e84e1b);font-weight:600;text-decoration:none;white-space:nowrap';
   bar.append(status, net);
   document.body.prepend(bar);
 
   identity.then(() => { status.textContent = WEB_LABEL + ' · ' + (device || ''); })
-          .catch(() => { status.textContent = '设备身份读取失败'; status.style.color = '#f87171'; });
+          .catch(() => { status.textContent = '设备身份读取失败'; status.style.color = 'var(--rose,#d92620)'; });
 
   /* A page that opens /ws/sdr no longer needs a token; the wrapper stays so the
    * URL keeps its absolute form for older code paths. */

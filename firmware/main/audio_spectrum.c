@@ -14,8 +14,9 @@ enum {
     JOIN_SAMPLES = 2560,
     LEASE_MS = 2400,
     ACTIVE_MS = 180,
+    PAUSE_MS = 360,
     SEGMENT_CAPACITY = 32,
-    TAP_SLOT_COUNT = 64,
+    TAP_SLOT_COUNT = 320,
     TAP_SLOT_SAMPLES = 640,
     REPLY_OVERRUN = 1,
     REPLY_GAP = 2,
@@ -79,7 +80,8 @@ static bool leased(uint32_t now)
 
 static bool path_active(const spectrum_state_t *s, audio_spectrum_path_t path, uint32_t now)
 {
-    return path && s->path_time[path] && now - s->path_time[path] <= ACTIVE_MS;
+    if (!path || !s->path_time[path]) { return false; }
+    return (int32_t)(now - s->path_time[path]) <= ACTIVE_MS;
 }
 
 static unsigned priority(audio_spectrum_path_t path)
@@ -193,7 +195,7 @@ static audio_spectrum_path_t choose_path(spectrum_state_t *s, audio_spectrum_pat
 {
     if (path_active(s, s->selected, now)) { return s->selected; }
     if (s->bridge_session && s->bridge_direction &&
-        now - s->bridge_stamp <= ACTIVE_MS &&
+        (int32_t)(now - s->bridge_stamp) <= ACTIVE_MS &&
         path_active(s, s->bridge_path, now)) {
         return s->bridge_path;
     }
@@ -271,23 +273,29 @@ static bool start_locked(void)
     return true;
 }
 
-static void consume_tap_locked(spectrum_state_t *s, const spectrum_tap_t *tap, uint32_t now)
+static void consume_tap_locked(spectrum_state_t *s, const spectrum_tap_t *tap)
 {
     const audio_spectrum_path_t path = (audio_spectrum_path_t)tap->path;
     size_t samples = tap->samples;
     const int16_t *pcm = tap->pcm;
-    touch_bridge(s, path, tap->session, tap->stamp);
-    s->path_time[path] = tap->stamp;
-    use_path(s, choose_path(s, path, now));
+    /* Evaluate path/bridge activity at the block's capture timestamp rather than
+     * the later HTTP drain time so polling jitter > ACTIVE_MS never causes
+     * concurrent paths to ping-pong and reset the stream. */
+    const uint32_t stamp = tap->stamp;
+    touch_bridge(s, path, tap->session, stamp);
+    s->path_time[path] = stamp;
+    use_path(s, choose_path(s, path, stamp));
     const uint32_t missed = atomic_exchange_explicit(&s_missed[path], 0, memory_order_relaxed);
     if (s->path != path) { return; }
 
-    uint32_t gap = s->segment_count ? missed : 0;
+    const bool had_segment = s->segment_count != 0;
+    uint32_t gap = had_segment ? missed : 0;
     uint32_t reason = gap ? GAP_CAPTURE_DROPPED : GAP_NONE;
     /* A poll drains a burst of captured blocks.  Compare each block with the
      * previously consumed block, not with the end of that burst. */
-    const uint32_t interval = tap->stamp - s->stamp;
-    const bool pause = s->segment_count && interval > ACTIVE_MS;
+    const int32_t signed_interval = had_segment ? (int32_t)(stamp - s->stamp) : 0;
+    const uint32_t interval = signed_interval > 0 ? (uint32_t)signed_interval : 0;
+    const bool pause = had_segment && interval > PAUSE_MS;
     if (pause) {
         const uint64_t elapsed = (uint64_t)interval * (AUDIO_SAMPLE_RATE_HZ / 1000);
         if (elapsed > samples && elapsed - samples > gap) {
@@ -323,22 +331,25 @@ static void consume_tap_locked(spectrum_state_t *s, const spectrum_tap_t *tap, u
     memcpy(s->pcm, pcm + first, (samples - first) * sizeof(*pcm));
     s->head = (s->head + samples) % PCM_CAPACITY;
     s->next += samples;
-    s->stamp = tap->stamp;
+    /* Keep the segment end stamp monotonic without ever pushing ahead of the
+     * real capture clock (which would underflow unsigned (now - stamp) in JS). */
+    const uint32_t effective_stamp = (had_segment && !pause && signed_interval < 0) ? s->stamp : stamp;
+    s->stamp = effective_stamp;
     segment->end = s->next;
-    segment->stamp = tap->stamp;
+    segment->stamp = effective_stamp;
 }
 
 /* Draining is deliberately serialized only with other HTTP readers. Audio
  * producers never take this mutex, so response work cannot create a visible
  * PCM gap. */
-static void drain_taps_locked(spectrum_state_t *s, uint32_t now)
+static void drain_taps_locked(spectrum_state_t *s)
 {
     unsigned tail = atomic_load_explicit(&s_tap_tail, memory_order_relaxed);
     const unsigned head = atomic_load_explicit(&s_tap_head, memory_order_acquire);
     while (tail != head) {
         spectrum_tap_t *slot = &s_taps[tail % TAP_SLOT_COUNT];
         if (atomic_load_explicit(&slot->ready, memory_order_acquire) != tail + 1) { break; }
-        consume_tap_locked(s, slot, now);
+        consume_tap_locked(s, slot);
         atomic_store_explicit(&slot->ready, 0, memory_order_release);
         ++tail;
         atomic_store_explicit(&s_tap_tail, tail, memory_order_release);
@@ -365,7 +376,7 @@ size_t audio_spectrum_read(uint32_t after, uint32_t generation, bool select, aud
         s->selected = path;
         if (path_active(s, path, now)) { use_path(s, path); }
     }
-    drain_taps_locked(s, now);
+    drain_taps_locked(s);
 
     uint32_t active = 0;
     for (audio_spectrum_path_t p = 1; p < SPECTRUM_PATH_COUNT; ++p) {
@@ -377,8 +388,10 @@ size_t audio_spectrum_read(uint32_t after, uint32_t generation, bool select, aud
         oldest = s->segments[segment_index].first;
     }
     uint32_t first = after;
+    const bool on_bridge_path = s->bridge_session && s->bridge_direction &&
+        s->bridge_path == s->path;
     const bool bridge_active = s->bridge_session && s->bridge_direction &&
-        now - s->bridge_stamp <= ACTIVE_MS;
+        (int32_t)(now - s->bridge_stamp) <= PAUSE_MS;
     uint32_t flags = bridge_active ? REPLY_BRIDGE : 0;
     if (generation != s->generation || after > s->next || after < oldest) {
         if (generation == s->generation && after < oldest) { flags |= REPLY_OVERRUN; }
@@ -404,6 +417,7 @@ size_t audio_spectrum_read(uint32_t after, uint32_t generation, bool select, aud
         break;
     }
     if (count > SPECTRUM_MAX_SAMPLES) { count = SPECTRUM_MAX_SAMPLES; }
+    if (count && on_bridge_path) { flags |= REPLY_BRIDGE; }
     const unsigned index = (s->head + PCM_CAPACITY - (s->next - first)) % PCM_CAPACITY;
     spectrum_pin_t *pin = NULL;
     if (count) {
@@ -418,6 +432,7 @@ size_t audio_spectrum_read(uint32_t after, uint32_t generation, bool select, aud
         }
         if (!pin) { xSemaphoreGive(s_mutex); return 0; }
     }
+    if ((int32_t)(now - stamp) < 0) { stamp = now; }
     const uint32_t header[] = {
         s->boot, s->generation, active, now, stamp, first, s->next, count, s->path,
         atomic_load_explicit(&s_overflow, memory_order_relaxed), end, flags, s->dropped,

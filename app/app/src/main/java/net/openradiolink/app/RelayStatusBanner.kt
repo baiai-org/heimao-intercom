@@ -21,12 +21,12 @@ import androidx.compose.ui.unit.dp
 internal fun RelayStatusBanner(status: NetworkModes.RelayStatus) {
     val dark = LocalRadioDark.current
     val (fill, ink) = when(status.tone) {
-        NetworkModes.RelayTone.CONNECTED -> if(dark)Color(0xFF0B2927) to Color(0xFF6EE7B7)
-            else Color(0xFFDDF7EA) to Color(0xFF12583E)
-        NetworkModes.RelayTone.WAITING -> if(dark)Color(0xFF312407) to Color(0xFFFDE68A)
-            else Color(0xFFFFF3CB) to Color(0xFF754A00)
-        NetworkModes.RelayTone.DOWN -> if(dark)Color(0xFF321724) to Color(0xFFFECDD3)
-            else Color(0xFFFCE4E8) to Color(0xFF8F2140)
+        NetworkModes.RelayTone.CONNECTED -> if(dark)Color(0xFF0C2617) to Color(0xFF30D158)
+            else Color(0xFFE7F6EC) to Color(0xFF15803D)
+        NetworkModes.RelayTone.WAITING -> if(dark)Color(0xFF2B2009) to Color(0xFFFFB340)
+            else Color(0xFFFFF5E0) to Color(0xFFB36200)
+        NetworkModes.RelayTone.DOWN -> if(dark)Color(0xFF2E1113) to Color(0xFFFF453A)
+            else Color(0xFFFDEAEA) to Color(0xFFD92620)
         NetworkModes.RelayTone.NEUTRAL -> MaterialTheme.colorScheme.surfaceVariant to
             MaterialTheme.colorScheme.onSurfaceVariant
     }

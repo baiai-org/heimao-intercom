@@ -91,9 +91,9 @@ private fun beijingTime(utc:Long):String {
             Text(if(s.deviceMaintenance.has("err"))s.deviceMaintenance.optString("err") else "当前手台未提供完整维护状态，请刷新或使用配套新固件。",color=secondary)
         } else {
             if(!state.ready)Text("维护配置读取失败，自动维护已停止，请检查诊断。",color=red)
-            Row(verticalAlignment=Alignment.CenterVertically) {Text("自动资源维护",Modifier.weight(1f));Switch(clean,{clean=it;dirty=true},enabled=enabled)}
+            Row(verticalAlignment=Alignment.CenterVertically) {Text("自动资源维护",Modifier.weight(1f));LiquidSwitch(clean,{clean=it;dirty=true},enabled=enabled,activeColor=blue)}
             Text("每5分钟检查；连续空闲60秒后回收过期资源，保留配置和有效音频缓存。",color=secondary,style=MaterialTheme.typography.bodySmall)
-            Row(verticalAlignment=Alignment.CenterVertically) {Text("定时重启",Modifier.weight(1f));Switch(restart,{restart=it;dirty=true},enabled=enabled)}
+            Row(verticalAlignment=Alignment.CenterVertically) {Text("定时重启",Modifier.weight(1f));LiquidSwitch(restart,{restart=it;dirty=true},enabled=enabled,activeColor=blue)}
             if(weekly) {
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     weekdays.forEachIndexed { day,label ->

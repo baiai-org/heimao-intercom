@@ -30,6 +30,7 @@
 #include "audio_codec.h"
 #include "audio_i2s.h"
 #include "bridge.h"
+#include "bridge_echo.h"
 #include "frontpanel.h"
 #include "device_maintenance.h"
 #include "release_update.h"
@@ -1964,6 +1965,7 @@ static void ptt_task(void *arg)
     int tick = 0;
     for (;;) {
         ptt_tick();
+        bridge_echo_tick();
 
         /*
          * Poll RSSI here rather than in the audio task: sa818_read_rssi() does a

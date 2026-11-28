@@ -9,6 +9,7 @@ internal data class TailSettings(
     val enabled: Boolean,
     val customSeconds: Double,
     val customPlayable: Boolean,
+    val gainDb: Int? = null,
 ) {
     fun description(titles: List<String>): String = when {
         id == 0 -> "尾音已关闭"
@@ -19,6 +20,11 @@ internal data class TailSettings(
     }
 
     companion object {
+        const val GAIN_MIN_DB = -24
+        const val GAIN_MAX_DB = 6
+
+        fun formatGain(db: Int): String = if (db > 0) "+$db dB" else "$db dB"
+
         fun parse(status: JSONObject): TailSettings? {
             val tail = status.optJSONObject("tail") ?: return null
             val id = tail.optInt("id", -1)
@@ -29,7 +35,11 @@ internal data class TailSettings(
             val playable = if (tail.has("custom_play_ms")) tail.optInt("custom_play_ms") > 0 else seconds > 0
             val enabled = tail.optBoolean("enabled",
                 id != 0 && mode in 0..2 && modes and (1 shl mode) != 0 && (id != 8 || playable))
-            return TailSettings(id, modes, mode, enabled, seconds, playable)
+            val gainDb = if (tail.has("gain_db") && !tail.isNull("gain_db")) {
+                val raw = tail.optInt("gain_db", Int.MIN_VALUE)
+                if (raw in GAIN_MIN_DB..GAIN_MAX_DB) raw else null
+            } else null
+            return TailSettings(id, modes, mode, enabled, seconds, playable, gainDb)
         }
     }
 }

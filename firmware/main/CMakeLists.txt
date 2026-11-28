@@ -23,6 +23,7 @@ idf_component_register(
         "ptt.c"
         "tx_timeout.c"
         "rx_guard.c"
+        "bridge_echo.c"
         "monitor_rx.c"
         "np_peer_store.c"
         "np_access.c"
@@ -79,6 +80,7 @@ idf_component_register(
         "app_control.js"
         "device_name.js"
         "rx_guard.js"
+        "bridge_echo.js"
         "maintenance.js"
         "release_update_public.pem"
         "rf_denoise.js"
@@ -173,5 +175,5 @@ set_source_files_properties(audio_spectrum.c PROPERTIES
 # for routing, TLS and newlib formatting, and retain compiler stack reports.
 set_source_files_properties(net_http.c PROPERTIES
     COMPILE_OPTIONS "-Werror=frame-larger-than=6144;-fstack-usage")
-set_source_files_properties(main.c netp2pnet.c netrelay.c voice.c voice_tail.c sa818_cfg.c ptt.c channel_control.c bridge.c rf_denoise.c net_audio_denoise.c PROPERTIES
+set_source_files_properties(main.c netp2pnet.c netrelay.c voice.c voice_tail.c sa818_cfg.c ptt.c channel_control.c bridge.c bridge_echo.c rf_denoise.c net_audio_denoise.c PROPERTIES
     COMPILE_OPTIONS "-fstack-usage")

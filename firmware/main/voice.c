@@ -20,6 +20,7 @@
 #include "adc_audio_clock.h"
 #include "bridge.h"
 #include "rx_guard.h"
+#include "bridge_echo.h"
 #include "eq6.h"
 #include "rx_band.h"
 #include "netcom.h"
@@ -1573,13 +1574,18 @@ static void monitor_task(void *arg)
                     }
                     s_bridge_inj_amp = true;
                     board_amp_enable(!s_inject_silent);
+                } else if (ptt_echo_keyed()) {
+                    /* Analog-bridge pseudo-echo: pure blank carrier, speaker muted. */
+                    memset(out, 0, (size_t)m * sizeof(int16_t));
+                    s_bridge_inj_amp = true;
+                    board_amp_enable(false);
                 } else if (ptt_bridge_keyed() || (ptt_owner() == PTT_OWNER_SDR && ptt_rf_keying_enabled())) {
                     /* Keyed by bridge, waiting for next packet: feed clean
                      * silence to SA818 MIC_IN rather than RX noise. */
                     memset(out, 0, (size_t)m * sizeof(int16_t));
                 } else if (s_bridge_inj_amp) {
                     s_bridge_inj_amp = false;
-                    board_amp_enable(s_mod_sq_open);
+                    board_amp_enable(s_mod_sq_open && !bridge_echo_settling());
                     sa818_cfg_arm_refresh();   /* the network over just ended */
                 }
             }
@@ -1664,9 +1670,15 @@ static void monitor_task(void *arg)
             /* Fixed-time RX inhibition affects only RF-origin blocks. Network
              * playout, local previews and the transmitter's own tail continue.
              * Keep raw COS/meters intact for diagnosis. Do not buffer mute data. */
-            const uint8_t rx_blocked = rx_guard_blocked_at(block_start);
+            const bool echo_keyed = ptt_echo_keyed();
+            const bool echo_settle = bridge_echo_settling();
+            const uint8_t rx_blocked = rx_guard_blocked_at(block_start) |
+                (echo_settle ? (RX_GUARD_OUT_NET | RX_GUARD_OUT_SPK) : 0u);
             const bool rf_audio = !previewing && !sdr_tailing && !injected &&
-                                  !s_bridge_inj_amp && !ptt_bridge_keyed();
+                                  !s_bridge_inj_amp && !ptt_bridge_keyed() && !echo_keyed;
+            if (rf_audio && s_mod_sq_open && !echo_settle && bridge_echo_waiting()) {
+                bridge_echo_cancel();
+            }
             rf_forward_block(out, (size_t)m, rf_audio, rx_blocked, block_start);
 
             /*
@@ -1692,7 +1704,7 @@ static void monitor_task(void *arg)
             const bool speaker_guard = (rx_blocked & RX_GUARD_OUT_SPK) != 0;
             speaker_denoise_render(&denoise, out, (size_t)m,
                 rf_audio && !speaker_settling && !speaker_guard && !s_amp_noise_test && s_ab_gate_ms <= 0);
-            if (!ptt_bridge_keyed()) {
+            if (!ptt_bridge_keyed() && !echo_keyed) {
                 voice_speaker_apply(out, (size_t)m);
             }
             if (rf_audio && (speaker_settling || (rx_blocked & RX_GUARD_OUT_SPK))) {

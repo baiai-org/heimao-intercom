@@ -59,6 +59,9 @@ enum {
 
 #define TAIL_UPLOAD_MAX         (512 * 1024)  /* largest accepted upload */
 #define TAIL_CUSTOM_MAX_SECONDS 5
+#define TAIL_GAIN_MIN_DB        (-24)
+#define TAIL_GAIN_MAX_DB        6
+#define TAIL_GAIN_DEFAULT_DB    0
 
 /* Which communication architecture receives the configured tail.  The bits
  * intentionally match NETCOM_MODE_* without making this small audio module
@@ -76,6 +79,7 @@ const char *tail_name(int id);
 typedef struct {
     int id;
     uint8_t modes;
+    int8_t gain_db;
     size_t custom_samples;
     size_t custom_play_samples;
     bool enabled;
@@ -85,6 +89,8 @@ void tail_status(int mode, tail_status_t *out);
 int tail_id_for_mode(int mode);
 int tail_get(void);
 esp_err_t tail_set(int id);          /* persist + activate */
+int tail_gain_db_get(void);
+esp_err_t tail_gain_db_set(int db);  /* persist + apply (-24..+6 dB) */
 size_t tail_samples(int id);         /* stream-rate samples (0 if empty) */
 
 /* Persisted mode mask.  A zero mask is rejected; use TAIL_OFF for a global

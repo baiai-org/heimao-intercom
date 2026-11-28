@@ -25,16 +25,14 @@ import kotlinx.coroutines.withContext
         var text by remember{mutableStateOf(if(secret)"" else profile.drafts[key] ?: current)}
         var error by remember{mutableStateOf("")};var saving by remember{mutableStateOf(false)}
         LaunchedEffect(state.connected,state.maintenance){if(!state.connected || state.maintenance)saving=false}
-        ModalBottomSheet(sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),onDismissRequest={if(!saving)open=false}) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.92f)
-                .padding(bottom=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
-                .imePadding().padding(horizontal=22.dp).padding(bottom=14.dp),
+        GlassModalBottomSheet(onDismissRequest={if(!saving)open=false}) {
+            Column(Modifier.fillMaxWidth().padding(horizontal=22.dp).padding(bottom=14.dp),
                 verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 Text(label,style=MaterialTheme.typography.headlineSmall)
                 Text("当前：$value",color=secondary)
                 /* The list scrolls; the save button below stays put, however many
                  * tones (or channels) the option list holds. */
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     if(key=="tail_modes") {
                         val mask=text.toIntOrNull() ?: 0
                         listOf(1 to "本地电台",2 to "公网直连",4 to "网络中继").forEach{(bit,title)->
@@ -76,14 +74,14 @@ import kotlinx.coroutines.withContext
         var rx by remember{mutableStateOf(p.drafts["frequency.rx"] ?: s.status.value("freq.rx"))}
         var same by remember{mutableStateOf(false)};var error by remember{mutableStateOf("")};var saving by remember{mutableStateOf(false)}
         LaunchedEffect(s.connected,s.maintenance){if(!s.connected || s.maintenance)saving=false}
-        ModalBottomSheet(sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),onDismissRequest={if(!saving)open=false}) {
-            Column(Modifier.fillMaxWidth().padding(bottom=WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()).imePadding().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=32.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+        GlassModalBottomSheet(onDismissRequest={if(!saving)open=false}) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=24.dp).padding(bottom=24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                 Text("收发频率",style=MaterialTheme.typography.headlineSmall)
                 Text("${s.radio.value("band")} · ${s.radio.value("min")}–${s.radio.value("max")} MHz\n"+
                     if(gridHz==500)"支持 1 / 2.5 / 5 kHz 调整；实际载频以综测为准。" else "当前手台支持 12.5 kHz 步进，升级固件后可用小步进。",color=secondary)
                 OutlinedTextField(rx,{rx=it;manager.saveDraft(p.id,"frequency.rx",it);if(same){tx=it;manager.saveDraft(p.id,"frequency.tx",it)};error=""},label={Text("接收 RX · MHz")},singleLine=true,enabled=!saving,modifier=Modifier.fillMaxWidth(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
                 OutlinedTextField(tx,{tx=it;manager.saveDraft(p.id,"frequency.tx",it);error=""},label={Text("发射 TX · MHz")},singleLine=true,enabled=!saving&&!same,modifier=Modifier.fillMaxWidth(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
-                Row(verticalAlignment=Alignment.CenterVertically){Switch(same,{same=it;if(it){tx=rx;manager.saveDraft(p.id,"frequency.tx",rx)}},enabled=!saving);Text("收发同频",modifier=Modifier.padding(start=12.dp))}
+                Row(verticalAlignment=Alignment.CenterVertically){LiquidSwitch(same,{same=it;if(it){tx=rx;manager.saveDraft(p.id,"frequency.tx",rx)}},enabled=!saving,activeColor=blue);Text("收发同频",modifier=Modifier.padding(start=12.dp))}
                 if(gridHz==500){
                     var stepHz by remember{mutableStateOf(1000)}
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){

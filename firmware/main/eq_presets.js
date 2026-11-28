@@ -130,8 +130,8 @@
   }
 
   async function read(device) {
-    if (loading || busy || !device || !module.getClientRects().length || document.hidden ||
-        Date.now() - checkedAt < 3000) { return; }
+    if (loading || busy || !device || !module.getClientRects().length || document.hidden || window.SDR?.ptt ||
+        Date.now() - checkedAt < 8000) { return; }
     checkedAt = Date.now();
     loading = true;
     const started = epoch;

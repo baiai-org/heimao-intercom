@@ -629,7 +629,7 @@ static void relay_tx_audio_stats(netcom_tx_audio_stats_t *out)
  * can supply six frames at a time. Group ready frames in one publish while
  * keeping the wait for new input bounded.
  */
-#define REL_BATCH_WAIT_US 40000
+#define REL_BATCH_WAIT_US 20000
 #define REL_TXBATCH 8
 
 static void relay_tx_task(void *arg)
@@ -1297,8 +1297,11 @@ static esp_err_t relay_start(const netcom_cfg_t *cfg)
         snprintf(s_start_err, sizeof(s_start_err), "mqtt client start failed");
         (void)relay_stop(); return ESP_FAIL;
     }
-    /* Let queued voice drain ahead of repeated HTTPS requests. */
-    if (xTaskCreateWithCaps(relay_tx_task, "rel_tx", 16384, NULL, 6,
+    /* Let Opus encoding/MQTT TX run unpinned at prio 7 (below monitor/talk
+     * prio 12 and playout prio 8, above denoise prio 6, mqtt_task prio 5 and
+     * Core 0 HTTP/HTTPS prio 4) so real-time voice never starves on Core 1 or
+     * loses airtime/CPU to spectrum polling. */
+    if (xTaskCreateWithCaps(relay_tx_task, "rel_tx", 16384, NULL, 7,
                             &s_tx_task, MALLOC_CAP_SPIRAM) != pdPASS) {
         snprintf(s_start_err, sizeof(s_start_err), "tx task create failed");
         (void)relay_stop(); return ESP_ERR_NO_MEM;

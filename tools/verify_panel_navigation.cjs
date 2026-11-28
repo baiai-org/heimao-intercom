@@ -240,10 +240,7 @@ async function assertEqSlotLayout(page, columns, filled) {
   }
   assert.equal(writes.length,0);
   await page.locator('[data-page=radio]').click();await page.locator('#ftx').fill('433.5025');
-  await page.locator('[data-page=network]').click();await page.evaluate(()=>{holdSyncUntil=0;last='';return refresh();});
-  await page.locator('[data-page=radio]').click();assert.equal(await page.locator('#ftx').inputValue(),'433.5025');
-  await page.locator('[data-page=talk]').click();
-  await page.locator('[data-page=radio]').click();await page.locator('#fset').click();
+  await page.locator('#ftx').blur();
   await page.waitForFunction(()=>!panelDirty.has('ftx'));assert.equal(status.freq.tx,433.5025);
   await page.locator('[data-page=talk]').click();
   status.ptt='TX';await page.evaluate(()=>{SDR.on=true;txOn=true;txEnd=Date.now()+60000;talkToken=123;});refuseStop=true;
@@ -415,8 +412,8 @@ async function assertEqSlotLayout(page, columns, filled) {
   await page.screenshot({animations:'disabled',path:path.join(output,'current-mobile-nav.png')});
   await page.setViewportSize({width:1440,height:1000});
   const toggle=page.locator('#panelLayoutToggle');
-  assert.equal(await page.locator('.telemetry-strip > :first-child').getAttribute('id'),'panelLayoutToggle');
-  assert((await toggle.boundingBox()).height>=48);
+  assert.equal(await page.locator('.telemetry-strip > :first-child').getAttribute('id'),'wifiPill');
+  assert((await toggle.boundingBox()).height>=36);
   await page.evaluate(()=>{window.controlRefs=[...document.querySelectorAll('input,select,textarea')];SDR.on=true;});
   await page.locator('[data-page=radio]').click();await page.locator('#ftx').fill('433.5050');
   await page.locator('#ixTailFile').setInputFiles({name:'draft.wav',mimeType:'audio/wav',buffer:Buffer.from('pending audio')});

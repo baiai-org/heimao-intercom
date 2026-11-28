@@ -52,9 +52,10 @@ const context = vm.createContext({
   readChannels: async () => channels,
   escHtml: v => String(v).replace(/[&<>"']/g, '_'),
 });
+vm.runInContext(part('/* SA818S / AT1846S RF RSSI', 'function log('), context);
 vm.runInContext(part('function radioGridHz(', '/* Atomic dual-frequency step'), context);
 vm.runInContext(part('/* Atomic dual-frequency step', 'let tonesReady'), context);
-vm.runInContext(part("$('fset').onclick", "$('fSync').onclick"), context);
+vm.runInContext(part('let freqAutoTimer = null;', 'let txOn = false'), context);
 vm.runInContext(part('async function loadBridgeChans()', 'const rxGuardViews'), context);
 vm.runInContext('const CH_MAX = 99; let _chAll = [];\n' + part('function renderChannels()', "if ($('chSearch'))"), context);
 const uhf = {band:'UHF', model:'SA818S-U', min:400, max:480, compatible:true, ready:true, power_applied:0};
@@ -85,10 +86,14 @@ up.onclick(); assert.equal(calls.length, 0); // Crossing the edge is refused, ne
 assert.equal(elements.get('ftx').value, '174.0000');
 elements.get('ftx').value = '145.0000'; elements.get('frx').value = '145.6000';
 up.onclick(); assert.deepEqual(calls.pop(), {k:'freq_pair', v:'145.0125,145.6125'});
-elements.get('fset').onclick();
+context.applyFreqPair('blur');
 assert.deepEqual(calls.pop(), {k:'freq_pair', v:'145.0125,145.6125'});
-elements.get('ftx').value = '145.0001'; elements.get('fset').onclick();
+elements.get('ftx').value = '145.0001'; context.applyFreqPair('blur');
 assert.equal(calls.length, 0);
+assert.equal(context.formatRfDbm(15, false), '-122 dBm');
+assert.equal(context.formatRfDbm(102, false), '-35 dBm');
+assert.equal(context.formatRfDbm(50, true), 'TX');
+assert.equal(context.formatRfDbm(-1, false), '-- dBm');
 // Capability negotiation keeps old firmware at 12.5 kHz. Only the requested
 // 1/2.5/5 kHz fine-step buttons are present; 6.25 kHz is rejected.
 assert.equal(steps.find(b=>b.dataset.fstep==='0.00625'),undefined);
@@ -106,12 +111,17 @@ for(const [delta, tx, rx] of [['0.001','145.0010','145.6010'],['0.0025','145.002
 for(const text of ['145.0001','145.00625','145.0062','145.0063'])assert.equal(context.radioFrequency(text),null,text);
 assert.equal(context.radioDisplayFrequency(145.0050),'145.0050');
 assert.equal(context.radioDisplayFrequency(145.0125),'145.0125');
-elements.get('fset').onclick();assert.deepEqual(calls.pop(),{k:'freq_pair',v:'145.0050,145.6050'});
+context.applyFreqPair('blur');assert.deepEqual(calls.pop(),{k:'freq_pair',v:'145.0050,145.6050'});
+elements.get('frx').value='145.6050';elements.get('ftx').value='145.0050';
+elements.get('fSync').onclick();
+assert.equal(elements.get('ftx').value,'145.6050');
+assert.deepEqual(calls.pop(),{k:'freq_pair',v:'145.6050,145.6050'});
 context.renderRadio({...vhf, compatible:true, ready:true, power_pending:true});
 assert.equal(elements.get('pwrT').disabled, false);
 assert.match(elements.get('pwrV').textContent, /待松开 PTT/);
 context.renderRadio({band:'UNSET', min:0, max:0, ready:false, compatible:false});
-assert.equal(elements.get('fset').disabled, true);
+assert.equal(elements.get('fSync').disabled, true);
+assert.equal(elements.has('fset'), false);
 assert.equal(context.radioFrequency('145'), null);
 (async () => {
   const timeout = elements.get('txTimeout'), saveTimeout = elements.get('txTimeoutSet');

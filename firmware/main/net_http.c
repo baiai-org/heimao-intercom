@@ -41,6 +41,7 @@
 #include "opus_sweep.h"
 #include "bridge.h"
 #include "rx_guard.h"
+#include "bridge_echo.h"
 #include "ctcss.h"
 #include "channels.h"
 #include "channel_control.h"
@@ -333,9 +334,9 @@ static esp_err_t send_radio_result(httpd_req_t *req, esp_err_t result, const cha
 
 static void tail_state_json(char *out, size_t size, int mode, const tail_status_t *tail)
 {
-    snprintf(out, size, "{\"id\":%d,\"modes\":%u,\"mode\":%d,\"enabled\":%s,"
+    snprintf(out, size, "{\"id\":%d,\"modes\":%u,\"mode\":%d,\"gain_db\":%d,\"enabled\":%s,"
              "\"custom_s\":%.2f,\"custom_play_ms\":%u}", tail->id, (unsigned)tail->modes,
-             mode, tail->enabled ? "true" : "false",
+             mode, (int)tail->gain_db, tail->enabled ? "true" : "false",
              (double)tail->custom_samples / AUDIO_SAMPLE_RATE_HZ,
              (unsigned)(tail->custom_play_samples * 1000u / AUDIO_SAMPLE_RATE_HZ));
 }
@@ -344,7 +345,7 @@ static esp_err_t send_tail_state(httpd_req_t *req)
 {
     const int mode = netcom_mode();
     tail_status_t tail;
-    char state[144], body[280];
+    char state[176], body[320];
     tail_status(mode, &tail);
     tail_state_json(state, sizeof(state), mode, &tail);
     snprintf(body, sizeof(body), "{\"ok\":true,\"device_id\":\"%s\",\"seconds\":%.2f,"
@@ -746,6 +747,14 @@ static esp_err_t h_rx_guard_script(httpd_req_t *req)
     return httpd_resp_send(req, rx_guard_script, HTTPD_RESP_USE_STRLEN);
 }
 
+static esp_err_t h_bridge_echo_script(httpd_req_t *req)
+{
+    extern const char bridge_echo_script[] asm("_binary_bridge_echo_js_start");
+    httpd_resp_set_type(req, "application/javascript; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    return httpd_resp_send(req, bridge_echo_script, HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t h_device_name_script(httpd_req_t *req)
 {
     extern const char device_name_script[] asm("_binary_device_name_js_start");
@@ -797,7 +806,7 @@ static esp_err_t h_device(httpd_req_t *req)
         "\"panel_name\":\"" HM_PANEL_NAME "\",\"app_name\":\"" HM_APP_NAME "\","
         "\"device_id\":\"%s\",\"custom_name\":\"%s\",\"name_revision\":%lu,\"model\":\"ESP32-S3-N16R8\",\"firmware\":\"%s\",\"api_version\":2,"
         "\"capabilities\":{\"saved_wifi\":true,\"recovery_ms\":60000,\"control_lease\":true,"
-        "\"channels\":99,\"ota\":true,\"files\":true,\"audio\":true,\"json_settings\":true,\"audio_clients\":1,\"radio_activity\":1,\"setup_session\":1,\"custom_name\":1,\"maintenance\":2,\"peer_labels\":1,\"tail_activate\":1,\"eq_presets\":1,\"tx_timeout\":1,\"network_endpoints\":1},"
+        "\"channels\":99,\"ota\":true,\"files\":true,\"audio\":true,\"json_settings\":true,\"audio_clients\":1,\"radio_activity\":1,\"setup_session\":1,\"custom_name\":1,\"maintenance\":2,\"peer_labels\":1,\"tail_activate\":1,\"tail_gain\":1,\"bridge_echo\":1,\"eq_presets\":1,\"tx_timeout\":1,\"network_endpoints\":1},"
         "\"audio\":{\"format\":\"pcm_s16le\",\"rate\":16000,\"channels\":1,\"websocket\":\"/ws/sdr\"},"
         "\"discovery\":{\"mdns\":\"_openradiolink._tcp\",\"gateway_udp\":54322}}",
         device_identity_id(), escaped, (unsigned long)name.revision, esp_app_get_description()->version);
@@ -1611,7 +1620,7 @@ static bool tx_timeout_in_use(bool bridge_open)
 static esp_err_t h_radio(httpd_req_t *req)
 {
     sa818_cfg_t cfg;
-    sa818_cfg_load(&cfg);
+    sa818_cfg_cached(&cfg);
     char why[128], buf[1024], config[320];
     radio_config_json(config, sizeof(config));
     const bool compatible = sa818_cfg_validate(&cfg, why, sizeof(why)) == ESP_OK;
@@ -1658,7 +1667,7 @@ static esp_err_t h_status(httpd_req_t *req)
     device_name_t name; device_name_get(&name);
     char esc_name[200]; json_escape_str(name.name, esc_name, sizeof(esc_name));
     sa818_cfg_t cfg;
-    sa818_cfg_load(&cfg);
+    sa818_cfg_cached(&cfg);
     char tx_frequency[16] = "0.0000", rx_frequency[16] = "0.0000";
     if (!sa818_freq_format(cfg.tx_mhz, tx_frequency, sizeof(tx_frequency))) {
         strcpy(tx_frequency, "0.0000");
@@ -1676,10 +1685,9 @@ static esp_err_t h_status(httpd_req_t *req)
     int mic_db = 0;
     const int mic_idx = audio_codec_get_mic_gain(&mic_db);
 
-    /* Read the codec volume back out of the chip rather than echoing what was
-     * asked for, so the panel shows the state that actually holds. */
-    int cvol = 0;
-    audio_codec_get_volume(&cvol);
+    /* Use cached codec volume in /api/status to avoid an I2C round trip on
+     * every 3 s poll inside the single-threaded HTTPS task. */
+    const int cvol = audio_codec_cached_volume();
 
     const sa818_state_t *st = sa818_state();
 
@@ -1698,9 +1706,11 @@ static esp_err_t h_status(httpd_req_t *req)
     bridge_rx_stats(&br_rx);
     rx_guard_status_t rg;
     rx_guard_status(&rg);
+    bridge_echo_status_t be;
+    bridge_echo_status(&be);
     const int tail_mode = netcom_mode();
     tail_status_t tail;
-    char tail_info[144];
+    char tail_info[176];
     tail_status(tail_mode, &tail);
     tail_state_json(tail_info, sizeof(tail_info), tail_mode, &tail);
     bool ix_pass_set = false;
@@ -1792,6 +1802,10 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"p2p\":{\"en\":%u,\"ms\":%lu,\"sources\":%u,\"outputs\":%u},"
         "\"relay\":{\"en\":%u,\"ms\":%lu,\"sources\":%u,\"outputs\":%u},"
         "\"blocked\":%u,\"remaining_ms\":%lu},"
+        "\"bridge_echo\":{\"version\":1,"
+        "\"p2p\":{\"en\":%u,\"delay_ms\":%lu,\"dur_ms\":%lu},"
+        "\"relay\":{\"en\":%u,\"delay_ms\":%lu,\"dur_ms\":%lu},"
+        "\"state\":\"%s\",\"remaining_ms\":%lu},"
         "\"tail\":%s",
         device_identity_id(), esc_name, (unsigned long)name.revision,
         app->version, app->date, app->time, app_sha,
@@ -1855,6 +1869,9 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned)rg.relay.enabled, (unsigned long)rg.relay.delay_ms,
         (unsigned)rg.relay.sources, (unsigned)rg.relay.outputs,
         (unsigned)rg.blocked, (unsigned long)rg.remaining_ms,
+        (unsigned)be.p2p.enabled, (unsigned long)be.p2p.delay_ms, (unsigned long)be.p2p.duration_ms,
+        (unsigned)be.relay.enabled, (unsigned long)be.relay.delay_ms, (unsigned long)be.relay.duration_ms,
+        bridge_echo_state_name(be.state), (unsigned long)be.remaining_ms,
         tail_info);
 
     /* v0.4 front panel: the four remappable key actions plus the live LED and
@@ -2408,6 +2425,14 @@ static esp_err_t h_set(httpd_req_t *req)
                 "rx_guard: enabled(0/1),delay_ms(1..60000),sources(1..7),outputs(1..7)" :
                 "rx_guard: could not save settings");
         }
+    } else if (!strcmp(key, "bridge_echo_p2p") || !strcmp(key, "bridge_echo_relay")) {
+        const uint8_t mode = !strcmp(key, "bridge_echo_p2p") ? 1 : 2;
+        const esp_err_t err = bridge_echo_configure(mode, val);
+        if (err != ESP_OK) {
+            return send_result(req, false, err == ESP_ERR_INVALID_ARG ?
+                "bridge_echo: enabled(0/1),delay_ms(1..5000),duration_ms(1..5000)" :
+                "bridge_echo: could not save settings");
+        }
     } else if (!strcmp(key, "bridge_en")) {
         /* Analog <-> network bridge: forward the RF receive audio into the
          * room and re-transmit the room audio on the air (P2P / relay only). */
@@ -2442,6 +2467,14 @@ static esp_err_t h_set(httpd_req_t *req)
                                "tail_modes: 1..7（位 1/2/4 对应 MODE 00/01/02）");
         }
         return err == ESP_OK ? send_tail_state(req) : send_result(req, false, "应用模式保存失败");
+    } else if (!strcmp(key, "tail_gain_db")) {
+        char *end = NULL;
+        const long parsed = strtol(val, &end, 10);
+        if (!val[0] || !end || *end != '\0' || parsed < TAIL_GAIN_MIN_DB || parsed > TAIL_GAIN_MAX_DB) {
+            return send_result(req, false, "tail_gain_db: -24..6 dB 整数");
+        }
+        const esp_err_t err = tail_gain_db_set((int)parsed);
+        return err == ESP_OK ? send_tail_state(req) : send_result(req, false, "尾音音量保存失败");
     } else if (!strcmp(key, "tail_preview")) {
         if (ptt_local_audio_active()) {
             return send_result(req, false, "finish local speaker test first");
@@ -2852,11 +2885,11 @@ static esp_err_t h_audio_spectrum(httpd_req_t *req)
     sdr_tcp_low_latency(fd);
     struct timeval previous_timeout;
     socklen_t timeout_len = sizeof(previous_timeout);
-    const struct timeval send_timeout = {.tv_sec = 0, .tv_usec = 180000};
+    const struct timeval send_timeout = {.tv_sec = 0, .tv_usec = 450000};
     const bool restore = fd >= 0 &&
         getsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &previous_timeout, &timeout_len) == 0 &&
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout)) == 0;
-    const int64_t deadline = esp_timer_get_time() + 180000;
+    const int64_t deadline = esp_timer_get_time() + 450000;
     esp_err_t result = ESP_OK;
     for (size_t offset = 0; offset < length + n;) {
         const int written = httpd_send(req, response + offset, length + n - offset);
@@ -2951,7 +2984,7 @@ static esp_err_t h_sdr_report(httpd_req_t *req)
  * 1392 B): a smaller write blocks the httpd task for less time when the TLS
  * send buffer is full, at the cost of taking two ticks to catch up.
  */
-#define SDR_WS_MAX_PKTS 6
+#define SDR_WS_MAX_PKTS 8
 
 /*
  * One buffer pair, shared by both SDR receive handlers.
@@ -3507,6 +3540,7 @@ static const httpd_uri_t s_routes[] = {
     { .uri = "/api/device/name", .method = HTTP_POST, .handler = h_device_name },
     { .uri = "/device-name.js", .method = HTTP_GET, .handler = h_device_name_script },
     { .uri = "/rx-guard.js", .method = HTTP_GET, .handler = h_rx_guard_script },
+    { .uri = "/bridge-echo.js", .method = HTTP_GET, .handler = h_bridge_echo_script },
     { .uri = "/api/control", .method = HTTP_GET, .handler = app_control_http },
     { .uri = "/api/control", .method = HTTP_POST, .handler = app_control_http },
     { .uri = "/api/wifi", .method = HTTP_GET, .handler = h_wifi },
@@ -3668,6 +3702,8 @@ esp_err_t net_http_start(void)
     config.keep_alive_idle = 10;
     config.keep_alive_interval     = 2;
     config.keep_alive_count        = 3;
+    config.core_id           = 0;      /* keep HTTP off Core 1 audio/Opus/denoise tasks */
+    config.task_priority     = 4;      /* strictly below real-time voice & mqtt_task(5) */
     config.stack_size        = 10240;  /* h_status JSON + the OTA/WS handlers */
     config.max_uri_handlers  = sizeof(s_routes) / sizeof(s_routes[0]) + 2;
     config.max_open_sockets  = 9;      /* a browser tab holds 2-3 with keep-alive */
@@ -3699,6 +3735,8 @@ esp_err_t net_http_start(void)
     scfg.httpd.keep_alive_idle = 10;
     scfg.httpd.keep_alive_interval     = 2;
     scfg.httpd.keep_alive_count        = 3;
+    scfg.httpd.core_id           = 0;  /* keep HTTPS off Core 1 audio/Opus/denoise tasks */
+    scfg.httpd.task_priority     = 4;  /* strictly below real-time voice & mqtt_task(5) */
     scfg.httpd.stack_size        = 10240;
     scfg.httpd.max_uri_handlers  = sizeof(s_routes) / sizeof(s_routes[0]) + 2;
     scfg.httpd.max_open_sockets  = 5;   /* Each TLS session costs internal RAM

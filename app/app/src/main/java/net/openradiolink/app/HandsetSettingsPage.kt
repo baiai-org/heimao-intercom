@@ -81,7 +81,7 @@ import kotlin.math.roundToInt
         Section("APP 发话音量") {
             Text("+$gain dB",style=MaterialTheme.typography.headlineSmall)
             Text("$label\n仅此手机与该录音输入设备 · 下次发话生效",color=secondary)
-            Slider(value=gain.toFloat(),onValueChange={gain=((it/3).roundToInt()*3).coerceIn(0,12);test.invalidate()},
+            LiquidSlider(value=gain.toFloat(),onValueChange={gain=((it/3).roundToInt()*3).coerceIn(0,12);test.invalidate()},
                 valueRange=0f..12f,steps=3,enabled=!state.running&&!state.playing)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 listOf(0 to "原始",6 to "标准",12 to "增强").forEach{(v,title)->

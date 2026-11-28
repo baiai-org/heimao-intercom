@@ -96,7 +96,25 @@ async function poll(buffer) {
   assert.equal(replies.at(-1).path, 2);
   assert.equal(replies.at(-1).generation, 2);
   assert.equal(replies.at(-1).rows.length, 0);
-  worker.onmessage({data:{type:'stop', epoch:8}});
+  /* r11-131: 1 ms cross-core stamp skew (now < stamp) must not underflow sourceLag */
+  const skewBuf = packet(1000, 1600, 2, 2);
+  const skewView = new DataView(skewBuf);
+  const skewStamp = skewView.getUint32(20, true);
+  skewView.setUint32(16, skewStamp - 2, true);
+  await poll(skewBuf);
+  assert(replies.at(-1).sourceLag >= 0 && replies.at(-1).sourceLag < 1000,
+    'stamp skew must not wrap unsigned sourceLag: ' + replies.at(-1).sourceLag);
+  /* r11-131: board reboot re-sends desired selection */
+  pending.push(packet(0, 320, 1, 13));
+  worker.onmessage({data:{type:'radio', epoch:9, selection:'13'}});
+  await settle();
+  assert.equal(requests.at(-1).searchParams.get('select'), '13');
+  const rebootBuf = packet(0, 320, 1, 13);
+  new DataView(rebootBuf).setUint32(4, 2, true); /* new boot id */
+  await poll(rebootBuf);
+  await poll(packet(320, 320, 1, 13));
+  assert.equal(requests.at(-1).searchParams.get('select'), '13', 'reboot should re-apply selection');
+  worker.onmessage({data:{type:'stop', epoch:10}});
   assert.equal(timers.size, 0);
-  console.log('PASS: 25 real windows/s, two narrow peaks, gap isolation, source change and malformed reply recovery');
+  console.log('PASS: 25 real windows/s, two narrow peaks, gap isolation, source change, skew safety, reboot select and malformed reply recovery');
 })().catch(error => { console.error(error); process.exitCode = 1; });
