@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -120,10 +121,10 @@ static double sw_run(const sw_cfg_t *c, double *enc_us, int *pkt)
      * quality -- which is exactly why the first version of this sweep reported
      * ~2 dB for every bitrate.
      */
-    static int16_t hist[SW_MAXN * 2];
-    static int16_t in[SW_MAXN];
-    static int16_t out[SW_MAXN];
-    static uint8_t pktbuf[1024];
+    static EXT_RAM_BSS_ATTR int16_t hist[SW_MAXN * 2];
+    static EXT_RAM_BSS_ATTR int16_t in[SW_MAXN];
+    static EXT_RAM_BSS_ATTR int16_t out[SW_MAXN];
+    static EXT_RAM_BSS_ATTR uint8_t pktbuf[1024];
     const int hist_n = (int)(sizeof(hist) / sizeof(hist[0]));
     memset(hist, 0, sizeof(hist));
 
@@ -237,7 +238,7 @@ const char *opus_sweep(char *out, size_t n)
 }
 
 static SemaphoreHandle_t s_done;
-static char s_out[1024];
+static EXT_RAM_BSS_ATTR char s_out[1024];
 
 static void sweep_task(void *arg)
 {

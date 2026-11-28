@@ -1,4 +1,6 @@
 #include <stdint.h>
+#include <sys/socket.h>
+#include <netinet/tcp.h>
 #include "freertos/idf_additions.h"   /* xTaskCreateWithCaps (local patch) */
 #include <stdlib.h>
 #include "esp_err.h"
@@ -1639,6 +1641,14 @@ static void esp_mqtt_task(void *pv)
                 esp_mqtt_client_dispatch_transport_error(client);
                 esp_mqtt_abort_connection(client);
                 break;
+            }
+            {
+                extern int esp_transport_get_socket(esp_transport_handle_t t);
+                const int sock = esp_transport_get_socket(client->transport);
+                if (sock >= 0) {
+                    const int one = 1;
+                    (void)setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+                }
             }
             ESP_LOGD(TAG, "Transport connected to %s://%s:%d", client->config->scheme, client->config->host, client->config->port);
             if (esp_mqtt_connect(client, client->config->network_timeout_ms) != ESP_OK) {

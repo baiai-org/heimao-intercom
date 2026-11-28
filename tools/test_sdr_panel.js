@@ -358,6 +358,12 @@ async function finalCaptureTests() {
   capture.port.onmessage({data:{on:false,flush:true,epoch:9}});
   assert.deepEqual(emitted.slice(0,3).map(m=>[m.first,m.samples.length]), [[0,640],[640,1920],[2560,160]]);
   assert.equal(emitted[3].flushed,true);
+  emitted.length=0;
+  capture.port.onmessage({data:{on:true,epoch:10,batch:2}});
+  capture.process([[new Float32Array(2080).fill(0.2)]], [[new Float32Array(2080)]]);
+  capture.port.onmessage({data:{on:false,flush:true,epoch:10}});
+  assert.deepEqual(emitted.slice(0,3).map(m=>[m.first,m.samples.length]), [[0,640],[640,1280],[1920,160]]);
+  assert.equal(emitted[3].flushed,true);
   for (const http of [true,false]) {
     const r=runtime();await r.ready(http);
     const down=r.sdrPttDown();await flush();

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -117,9 +118,9 @@ int opus_link_decode(opus_link_dec_t *dec, const uint8_t *data, size_t len,
 
 const char *opus_link_bench(char *out, size_t n)
 {
-    static int16_t pcm[OPUS_LINK_SAMPLES];
-    static uint8_t pkt[OPUS_LINK_MAX_BYTES];
-    static int16_t back[OPUS_LINK_SAMPLES];
+    static EXT_RAM_BSS_ATTR int16_t pcm[OPUS_LINK_SAMPLES];
+    static EXT_RAM_BSS_ATTR uint8_t pkt[OPUS_LINK_MAX_BYTES];
+    static EXT_RAM_BSS_ATTR int16_t back[OPUS_LINK_SAMPLES];
 
     opus_link_enc_t *enc = opus_link_enc_new();
     opus_link_dec_t *dec = opus_link_dec_new();
@@ -188,7 +189,7 @@ const char *opus_link_bench(char *out, size_t n)
  * gets its own task with a PSRAM-backed stack.
  */
 static SemaphoreHandle_t s_bench_done;
-static char s_bench_out[320];
+static EXT_RAM_BSS_ATTR char s_bench_out[320];
 
 static void bench_task(void *arg)
 {

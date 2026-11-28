@@ -63,6 +63,7 @@
 #include <string.h>
 #include <sys/time.h>
 
+#include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -495,7 +496,7 @@ typedef struct {
     net_rx_order_t order; /* independent of playback-buffer lifetime */
 } rt_peer_t;
 
-static rt_peer_t s_peer[SLOT_MAX];
+static EXT_RAM_BSS_ATTR rt_peer_t s_peer[SLOT_MAX];
 static TaskHandle_t s_dns_task;
 static uint32_t s_dns_ticket;
 static atomic_uint s_dns_run;
@@ -522,7 +523,7 @@ static uint16_t s_tx_epoch;
 static bool s_tx_epoch_open;
 
 /* Persistent, local admission decisions. Remote KNOCK flags never grant consent. */
-static np_access_record_t s_denied[NP_DENY_LIMIT];
+static EXT_RAM_BSS_ATTR np_access_record_t s_denied[NP_DENY_LIMIT];
 static size_t s_denied_count;
 static bool s_access_error;
 static uint32_t s_drop_short, s_drop_full, s_drop_room, s_drop_self, s_drop_tomb, s_drop_psk;

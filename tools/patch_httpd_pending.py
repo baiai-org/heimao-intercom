@@ -24,6 +24,11 @@ def patched_source(raw):
     if text.count(helper_anchor) != 1:
         raise ValueError('Unexpected httpd_process_session anchor')
     helper_code = (
+        '__attribute__((weak)) bool orl_httpd_defer_accept(httpd_handle_t handle)\n'
+        '{\n'
+        '    (void)handle;\n'
+        '    return false;\n'
+        '}\n\n'
         'typedef struct {\n'
         '    struct httpd_data *hd;\n'
         '    bool has_pending;\n'
@@ -39,6 +44,17 @@ def patched_source(raw):
         '}\n\n'
     )
     text = text.replace(helper_anchor, helper_code + helper_anchor, 1)
+
+    listen_line = '    if (hd->config.lru_purge_enable || httpd_is_sess_available(hd)) {'
+    if text.count(listen_line) != 1:
+        raise ValueError('Unexpected listen_fd check in httpd_server()')
+    text = text.replace(
+        listen_line,
+        '    /* r11-143: Defer new TLS accepts while an active WSS TX stream owns the server. */\n'
+        '    if (!orl_httpd_defer_accept((httpd_handle_t)hd) &&\n'
+        '        (hd->config.lru_purge_enable || httpd_is_sess_available(hd))) {',
+        1,
+    )
 
     select_line = '    int active_cnt = select(maxfd + 1, &read_set, NULL, NULL, NULL);'
     if text.count(select_line) != 1:

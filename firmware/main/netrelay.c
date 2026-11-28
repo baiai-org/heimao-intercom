@@ -700,6 +700,12 @@ static void relay_tx_task(void *arg)
                 break;
             }
             if (xQueueReceive(s_txq, &item, 0) == pdTRUE) { continue; }
+            /* Once at least two frames (40 ms, matching browser WSS cadence) are
+             * already encoded and no next frame is immediately queued, publish
+             * now instead of waiting another 20 ms for a frame 30+ ms away. */
+            if (bytes >= 2 * REL_PKT_LEN) {
+                break;
+            }
             const int64_t left_us = REL_BATCH_WAIT_US - (esp_timer_get_time() - t_batch);
             if (left_us <= 0) {
                 break;
@@ -1297,10 +1303,10 @@ static esp_err_t relay_start(const netcom_cfg_t *cfg)
         snprintf(s_start_err, sizeof(s_start_err), "mqtt client start failed");
         (void)relay_stop(); return ESP_FAIL;
     }
-    /* Keep Opus encoding/MQTT TX unpinned at prio 5: below Core 1 monitor(12)
-     * / playout(8) and strictly below Core 0 HTTP/HTTPS(6), so it can use idle
-     * cycles on both cores without ever preempting HTTPS/WS audio reception. */
-    if (xTaskCreateWithCaps(relay_tx_task, "rel_tx", 16384, NULL, 5,
+    /* Keep Opus encoding/MQTT TX unpinned at prio 7: below Core 1 monitor(12)
+     * / playout(8), above Core 0 HTTP/HTTPS(6) and ptt(6), so real-time voice
+     * publishes are never preempted into multi-frame stalls by /api/status. */
+    if (xTaskCreateWithCaps(relay_tx_task, "rel_tx", 16384, NULL, 7,
                             &s_tx_task, MALLOC_CAP_SPIRAM) != pdPASS) {
         snprintf(s_start_err, sizeof(s_start_err), "tx task create failed");
         (void)relay_stop(); return ESP_ERR_NO_MEM;

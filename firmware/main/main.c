@@ -20,10 +20,12 @@
 #include <ctype.h>
 #include <stdatomic.h>
 
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
@@ -246,7 +248,7 @@ static void console_run_line(char *line)
          * machine is not on: without this there is no way to check that the
          * scan works without standing there with a phone.
          */
-        static char buf[2600];
+        static EXT_RAM_BSS_ATTR char buf[2600];
         if (net_wifi_scan_json(buf, sizeof(buf), true) == ESP_OK) {
             printf("  scan result: %s\n", buf);
         } else {
@@ -2084,7 +2086,10 @@ void app_main(void)
     bringup_print(&s_rpt);
 
     xTaskCreate(heartbeat_task, "hb", 2560, NULL, 4, NULL);
-    xTaskCreate(status_task, "status", 3072, NULL, 3, NULL);
+    /* status_task never writes Flash/NVS; keep its 3 KB stack in PSRAM. */
+    if (xTaskCreateWithCaps(status_task, "status", 3072, NULL, 3, NULL, MALLOC_CAP_SPIRAM) != pdPASS) {
+        xTaskCreate(status_task, "status", 3072, NULL, 3, NULL);
+    }
 
     /* 3. standalone receiver: start monitoring without being asked.
      *

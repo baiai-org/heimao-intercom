@@ -32,6 +32,7 @@
 #include <stdlib.h>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 
 #include "esp_log.h"
@@ -520,12 +521,17 @@ esp_err_t frontpanel_init(void)
     s_ptt_count  = 0;
 
     TaskHandle_t led_task = NULL;
-    if (xTaskCreate(frontpanel_led_task, "panel_led", FP_LED_STACK, NULL, 4, &led_task) != pdPASS) {
-        ESP_LOGE(TAG, "LED task create failed");
-        return ESP_ERR_NO_MEM;
+    bool led_task_caps = true;
+    if (xTaskCreateWithCaps(frontpanel_led_task, "panel_led", FP_LED_STACK, NULL, 4, &led_task,
+                            MALLOC_CAP_SPIRAM) != pdPASS) {
+        led_task_caps = false;
+        if (xTaskCreate(frontpanel_led_task, "panel_led", FP_LED_STACK, NULL, 4, &led_task) != pdPASS) {
+            ESP_LOGE(TAG, "LED task create failed");
+            return ESP_ERR_NO_MEM;
+        }
     }
     if (xTaskCreate(frontpanel_task, "frontpanel", FP_TASK_STACK, NULL, 4, NULL) != pdPASS) {
-        vTaskDelete(led_task);
+        if (led_task_caps) { vTaskDeleteWithCaps(led_task); } else { vTaskDelete(led_task); }
         gpio_set_level(PIN_LED_RX, 0);
         gpio_set_level(PIN_LED_TX, 0);
         ESP_LOGE(TAG, "frontpanel task create failed");

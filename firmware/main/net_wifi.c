@@ -1009,3 +1009,8 @@ int net_wifi_rssi_dbm(void)
     s_rssi = ap.rssi;
     return s_rssi;
 }
+
+int net_wifi_rssi_cached_dbm(void)
+{
+    return s_connected ? s_rssi : 0;
+}

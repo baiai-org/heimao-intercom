@@ -4633,7 +4633,7 @@ function sdrRegisterAudio() {
           return;
         }
         this.active = !!e.data.on; this.epoch = e.data.epoch;
-        this.batch = e.data.batch === 3 ? 3 : 1; this.size = this.frameSize;
+        this.batch = (e.data.batch === 2 || e.data.batch === 3) ? e.data.batch : 1; this.size = this.frameSize;
         this.buf = new Int16Array(this.size); this.fill = 0;
         this.phase = 0; this.sum = 0; this.count = 0; this.peak = 0; this.sent = 0;
         this.lp = sdrLowPass4(sampleRate);
@@ -5373,7 +5373,7 @@ async function sdrPttDown(ev) {
     sdrSyncSpectrumContext();
     sdrSpectrum('beginMicrophone', sdrMicPreviewOn);
     node.spectrumPreview = !!window.ORLAudioSpectrum?.microphoneReady();
-    node.port.postMessage({on: true, epoch, batch: SDR.http ? 3 : 1, preview:node.spectrumPreview});
+    node.port.postMessage({on: true, epoch, batch: SDR.http ? 2 : 1, preview:node.spectrumPreview});
     $('sdrPtt').className = 'tx live'; setPttLabel($('sdrPtt'), '■ 发射中 · 点击停止');
   } catch (e) {
     if (active()) {

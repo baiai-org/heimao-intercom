@@ -46,6 +46,7 @@
 #include "channels.h"
 #include "channel_control.h"
 #include "esp_app_desc.h"
+#include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_http_server.h"
 #include "esp_https_server.h"
@@ -1845,7 +1846,7 @@ static esp_err_t h_status(httpd_req_t *req)
         reset_reason_name(),
         net_wifi_connected() ? "true" : "false",
         panel.ip, net_wifi_ip6(), ip6all, esc_ssid, net_wifi_state_name(),
-        net_wifi_rssi_dbm(),
+        sdr_local_tx_active() ? net_wifi_rssi_cached_dbm() : net_wifi_rssi_dbm(),
         (unsigned)wifi_disc, wifi_disc_reason, (long long)(wifi_disc_age / 1000),
         net_wifi_setup_ap_active() ? "true" : "false",
         net_wifi_ap_ip(), esc_ap_ssid,
@@ -2192,18 +2193,18 @@ static esp_err_t h_set(httpd_req_t *req)
          * Quality sweep (opus_sweep.c): ten configurations over three seconds
          * of synthetic voiced speech each, so it takes ~10 s on the board.
          */
-        static char sweep[1024];
+        static EXT_RAM_BSS_ATTR char sweep[1024];
         opus_sweep_task(sweep, sizeof(sweep), 60000);
         for (char *q = sweep; *q; ++q) {
             if (*q == '\n') { *q = '|'; }
         }
-        static char body[1200];
+        static EXT_RAM_BSS_ATTR char body[1200];
         snprintf(body, sizeof(body), "{\"ok\":true,\"sweep\":\"%s\"}", sweep);
         return send_json(req, body);
     } else if (!strcmp(key, "opusbench")) {
         /* Run the Opus encode/decode benchmark once and report the cost. */
-        static char bench[320];
-        static char json[420];
+        static EXT_RAM_BSS_ATTR char bench[320];
+        static EXT_RAM_BSS_ATTR char json[420];
         opus_link_bench_task(bench, sizeof(bench), 60000);
         ESP_LOGI(TAG, "%s", bench);
         /* send_result() drops the message when ok==true, so answer directly. */
@@ -2831,7 +2832,7 @@ static esp_err_t h_ota(httpd_req_t *req)
         return send_result(req, false, "ota begin failed");
     }
 
-    static char buf[2048];
+    static EXT_RAM_BSS_ATTR char buf[2048];
     size_t left  = total;
     size_t wrote = 0;
     const int64_t upload_started = esp_timer_get_time();
@@ -3698,6 +3699,13 @@ static void revoke_phone_control(void)
     if (s_web_talk_token) { (void)voice_request_talk_end_for(s_web_talk_token); }
 }
 
+bool orl_httpd_defer_accept(httpd_handle_t handle)
+{
+    /* Protect an active WSS microphone stream on the single-threaded HTTPS
+     * server from ~470 ms blocking RSA-2048 handshakes on new connections. */
+    return handle == s_tls_handle && sdr_local_tx_active() && sdr_ws_client_attached();
+}
+
 static void register_routes(httpd_handle_t server, bool secure)
 {
     for (size_t i = 0; i < sizeof(s_routes) / sizeof(s_routes[0]); ++i) {
@@ -3787,6 +3795,7 @@ esp_err_t net_http_start(void)
     scfg.servercert_len = strlen((const char *)servercert_pem_start) + 1;
     scfg.prvtkey_pem   = serverkey_pem_start;
     scfg.prvtkey_len   = strlen((const char *)serverkey_pem_start) + 1;
+    scfg.session_tickets = true;
     scfg.httpd.lru_purge_enable  = true;
     scfg.httpd.keep_alive_enable       = true;
     scfg.httpd.keep_alive_idle = 30;
