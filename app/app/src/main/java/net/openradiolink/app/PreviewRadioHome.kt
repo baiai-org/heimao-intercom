@@ -455,12 +455,13 @@ import kotlin.math.roundToInt
                         pressed = true
                         haptics.heavy()
                         pttDown(p.id)
+                        var releasedByUser = false
                         try {
-                            tryAwaitRelease()
+                            releasedByUser = tryAwaitRelease()
                         } finally {
                             pressed = false
                             haptics.tick()
-                            manager.pttUp(p.id)
+                            manager.pttUp(p.id, releasedByUser)
                         }
                     })
                 },

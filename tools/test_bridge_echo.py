@@ -8,6 +8,20 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Other bridge harnesses run with the factory-default echo setting (disabled).
+ECHO_DISABLED = r'''
+#include "bridge_echo.h"
+void bridge_echo_init(void) {}
+void bridge_echo_context(uint8_t mode, bool active) { (void)mode; (void)active; }
+void bridge_echo_on_rx_end(uint8_t mode, uint32_t ms, const char *reason) {
+    (void)mode; (void)ms; (void)reason;
+}
+void bridge_echo_cancel(void) {}
+bool bridge_echo_waiting(void) { return false; }
+bool bridge_echo_settling(void) { return false; }
+'''
+
 STUBS = r'''
 #pragma once
 #include <assert.h>
@@ -23,7 +37,7 @@ typedef int esp_err_t;
 #define ESP_FAIL 3
 #define NVS_READONLY 0
 #define NVS_READWRITE 1
-static void test_log(const char *tag,const char *fmt,...){(void)tag;(void)fmt;}
+static inline void test_log(const char *tag,const char *fmt,...){(void)tag;(void)fmt;}
 #define ESP_LOGI(...) test_log(__VA_ARGS__)
 #define ESP_LOGW(...) test_log(__VA_ARGS__)
 #define ESP_LOGE(...) test_log(__VA_ARGS__)
@@ -39,25 +53,44 @@ typedef int portMUX_TYPE;
 typedef int StaticSemaphore_t;
 typedef int *SemaphoreHandle_t;
 typedef int nvs_handle_t;
-static int64_t clock_us = 1000000;
-static bool rf_pin;
-static esp_err_t save_error;
+extern int64_t clock_us;
+extern bool rf_pin;
+static inline int64_t esp_timer_get_time(void) {return clock_us;}
+static inline SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *p){return p;}
+static inline SemaphoreHandle_t xSemaphoreCreateRecursiveMutexStatic(StaticSemaphore_t *p){return p;}
+static inline int xSemaphoreTake(SemaphoreHandle_t p,int t){(void)p;(void)t;return 1;}
+static inline int xSemaphoreGive(SemaphoreHandle_t p){(void)p;return 1;}
+int xSemaphoreTakeRecursive(SemaphoreHandle_t p,int t);
+int xSemaphoreGiveRecursive(SemaphoreHandle_t p);
+static inline void vTaskDelay(int ms){clock_us+=(int64_t)ms*1000;}
+void board_ptt_assert(bool on);
+static inline int gpio_get_level(int pin){(void)pin;return !rf_pin;}
+static inline bool sa818_cfg_tx_ready(void){return true;}
+static inline esp_err_t nvs_open(const char *ns,int mode,nvs_handle_t *h){(void)ns;(void)mode;*h=1;return ESP_OK;}
+esp_err_t nvs_get_blob(nvs_handle_t h,const char *key,void *out,size_t *n);
+esp_err_t nvs_set_blob(nvs_handle_t h,const char *key,const void *data,size_t n);
+static inline esp_err_t nvs_commit(nvs_handle_t h){(void)h;return ESP_OK;}
+static inline void nvs_close(nvs_handle_t h){(void)h;}
+'''
+
+HARNESS = r'''
+#include "stubs.h"
+#include "rx_guard.h"
+#include "bridge_echo.h"
+#include "ptt.h"
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+
+int64_t clock_us = 1000000;
+bool rf_pin;
 static unsigned char saved_rg[64], saved_be[64];
 static size_t saved_rg_size, saved_be_size;
-static int64_t esp_timer_get_time(void) {return clock_us;}
+static esp_err_t save_error;
+static _Thread_local unsigned ptt_depth;
 unsigned tx_timeout_seconds(void) {return 180;}
-static SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *p){return p;}
-static SemaphoreHandle_t xSemaphoreCreateRecursiveMutexStatic(StaticSemaphore_t *p){return p;}
-static int xSemaphoreTake(SemaphoreHandle_t p,int t){(void)p;(void)t;return 1;}
-static int xSemaphoreGive(SemaphoreHandle_t p){(void)p;return 1;}
-static int xSemaphoreTakeRecursive(SemaphoreHandle_t p,int t){return xSemaphoreTake(p,t);}
-static int xSemaphoreGiveRecursive(SemaphoreHandle_t p){return xSemaphoreGive(p);}
-static void vTaskDelay(int ms){clock_us+=(int64_t)ms*1000;}
-static void board_ptt_assert(bool on){rf_pin=on;}
-static int gpio_get_level(int pin){(void)pin;return !rf_pin;}
-static bool sa818_cfg_tx_ready(void){return true;}
-static esp_err_t nvs_open(const char *ns,int mode,nvs_handle_t *h){(void)ns;(void)mode;*h=1;return ESP_OK;}
-static esp_err_t nvs_get_blob(nvs_handle_t h,const char *key,void *out,size_t *n){
+esp_err_t nvs_get_blob(nvs_handle_t h,const char *key,void *out,size_t *n){
     (void)h;
     if (!strcmp(key, "rxguard1")) {
         if (!saved_rg_size) return ESP_FAIL;
@@ -69,23 +102,91 @@ static esp_err_t nvs_get_blob(nvs_handle_t h,const char *key,void *out,size_t *n
     }
     return ESP_FAIL;
 }
-static esp_err_t nvs_set_blob(nvs_handle_t h,const char *key,const void *data,size_t n){
+esp_err_t nvs_set_blob(nvs_handle_t h,const char *key,const void *data,size_t n){
     (void)h;
-    if (save_error) return save_error;
+    assert(ptt_depth == 0);
+    if (save_error) { return save_error; }
     if (!strcmp(key, "rxguard1")) { memcpy(saved_rg, data, n); saved_rg_size = n; return ESP_OK; }
     if (!strcmp(key, "brecho1")) { memcpy(saved_be, data, n); saved_be_size = n; return ESP_OK; }
     return ESP_FAIL;
 }
-static esp_err_t nvs_commit(nvs_handle_t h){(void)h;return save_error;}
-static void nvs_close(nvs_handle_t h){(void)h;}
-'''
-
-HARNESS = r'''
-#include "rx_guard.c"
-#include "ptt.c"
-#include "bridge_echo.c"
-
 static void advance_ms(int ms) { clock_us += (int64_t)ms * 1000; }
+
+/* A second thread attempts cancellation just before the echo requests the
+ * pad. Resume the tick only once cancellation has finished or actually
+ * blocked on the PTT control mutex. This covers either ordering without sleeps. */
+static pthread_mutex_t ptt_mutex = PTHREAD_MUTEX_INITIALIZER;
+static void (*cancel_action)(void);
+static atomic_bool begin_cancel, cancel_blocked, cancel_returned;
+int xSemaphoreTakeRecursive(SemaphoreHandle_t p,int t) {
+    (void)p; (void)t;
+    if (ptt_depth++ == 0) {
+        int err = pthread_mutex_trylock(&ptt_mutex);
+        if (err == EBUSY) {
+            atomic_store(&cancel_blocked, true);
+            err = pthread_mutex_lock(&ptt_mutex);
+        }
+        assert(err == 0);
+    }
+    return 1;
+}
+int xSemaphoreGiveRecursive(SemaphoreHandle_t p) {
+    (void)p; assert(ptt_depth);
+    if (--ptt_depth == 0) { assert(pthread_mutex_unlock(&ptt_mutex) == 0); }
+    return 1;
+}
+void board_ptt_assert(bool on) {
+    assert(!on || !atomic_load(&cancel_returned));
+    rf_pin = on;
+}
+bool scheduled_echo_key(bool on, uint32_t ms) {
+    if (on && cancel_action) {
+        atomic_store(&begin_cancel, true);
+        while (!atomic_load(&cancel_blocked) && !atomic_load(&cancel_returned)) { sched_yield(); }
+    }
+    return ptt_echo_key(on, ms);
+}
+static void *cancel_task(void *unused) {
+    (void)unused;
+    while (!atomic_load(&begin_cancel)) { sched_yield(); }
+    cancel_action();
+    atomic_store(&cancel_returned, true);
+    return NULL;
+}
+static void disable_echo(void) { assert(bridge_echo_configure(1, "0,10,300") == ESP_OK); }
+static void stop_bridge(void) { bridge_echo_context(1, false); }
+static void check_cancel(void (*cancel)(void)) {
+    bridge_echo_context(1, true);
+    assert(bridge_echo_configure(1, "1,10,300") == ESP_OK);
+    bridge_echo_on_rx_end(1, 400, "cos");
+    assert(bridge_echo_waiting());
+    advance_ms(10);
+    cancel_action = cancel;
+    atomic_store(&begin_cancel, false);
+    atomic_store(&cancel_blocked, false);
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, cancel_task, NULL) == 0);
+    bridge_echo_tick();
+    assert(pthread_join(thread, NULL) == 0);
+    cancel_action = NULL;
+    assert(atomic_load(&cancel_returned) && !rf_pin && !ptt_echo_keyed());
+    advance_ms(500);
+    bridge_echo_tick();
+    assert(!rf_pin && !bridge_echo_keyed() && !bridge_echo_waiting());
+    atomic_store(&cancel_returned, false);
+
+    /* Cancellation wins outright before a later overdue tick. */
+    bridge_echo_context(1, true);
+    assert(bridge_echo_configure(1, "1,10,300") == ESP_OK);
+    bridge_echo_on_rx_end(1, 400, "cos");
+    assert(bridge_echo_waiting());
+    cancel();
+    atomic_store(&cancel_returned, true);
+    advance_ms(500);
+    bridge_echo_tick();
+    assert(!rf_pin && !bridge_echo_keyed() && !bridge_echo_waiting());
+    atomic_store(&cancel_returned, false);
+}
 
 int main(void) {
     rx_guard_init();
@@ -123,6 +224,10 @@ int main(void) {
     /* Genuine RF->NET speech ends on cos -> wait 200ms -> key 300ms -> settle 150ms */
     bridge_echo_on_rx_end(1, 400, "cos");
     assert(bridge_echo_waiting() && !rf_pin);
+    save_error = ESP_FAIL;
+    assert(bridge_echo_configure(1, "0,200,300") == ESP_FAIL);
+    save_error = ESP_OK;
+    assert(bridge_echo_waiting()); /* Failed to persist disable; it was never committed. */
     advance_ms(199); bridge_echo_tick(); ptt_tick();
     assert(bridge_echo_waiting() && !rf_pin);
     advance_ms(1); bridge_echo_tick(); ptt_tick();
@@ -170,8 +275,19 @@ int main(void) {
     advance_ms(5000); ptt_tick();
     assert(!rf_pin && !ptt_echo_keyed() && rx_guard_blocked() == 0);
     bridge_echo_tick();
+    advance_ms(150); bridge_echo_tick();
 
-    puts("PASS: bridge_echo 1..5000ms, rx_guard isolation, settle anti-loop, preemption, watchdog");
+    check_cancel(bridge_echo_cancel);
+    check_cancel(disable_echo);
+    check_cancel(stop_bridge);
+    bridge_echo_context(1, true);
+    bridge_echo_on_rx_end(1, 400, "cos");
+    advance_ms(10); bridge_echo_tick();
+    assert(ptt_echo_keyed() && ptt_source_key(PTT_OWNER_NETWORK, 1, true));
+    bridge_echo_cancel();
+    assert(rf_pin && ptt_owner() == PTT_OWNER_NETWORK); /* Cancel never unkeys real voice. */
+    ptt_bridge_key(false);
+    puts("PASS: bridge_echo timing, guard, preemption, watchdog, cancellation at PTT commit");
     return 0;
 }
 '''
@@ -189,10 +305,14 @@ def main():
                      "freertos/FreeRTOS.h", "freertos/semphr.h", "freertos/task.h"):
             (directory / name).write_text('#include "stubs.h"\n', encoding="utf-8")
         (directory / "test.c").write_text(HARNESS, encoding="utf-8")
+        (directory / "echo_under_test.c").write_text(
+            '#define ptt_echo_key scheduled_echo_key\n#include "bridge_echo.c"\n', encoding="utf-8")
         exe = directory / "test.exe"
         env = dict(os.environ, TEMP=temp, TMP=temp, TMPDIR=temp)
         subprocess.run([shutil.which("gcc"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",
-                        "-I", temp, str(directory / "test.c"), "-o", str(exe)], check=True, env=env)
+                        "-pthread", "-I", temp, str(directory / "test.c"), str(directory / "rx_guard.c"),
+                        str(directory / "ptt.c"), str(directory / "echo_under_test.c"),
+                        "-o", str(exe)], check=True, env=env)
         subprocess.run([str(exe)], check=True, timeout=15)
 
 if __name__ == "__main__":

@@ -5843,37 +5843,87 @@ $('fSync').onclick = () => {
 };
 
 let txOn = false, talkToken = 0, talkBusy = false, txLive = false, talkLimitAnnounced = 0;
+let talkEpoch = 0, talkBoot = '', talkStopPending = false;
+
+function clearHandsetTalk() {
+  txOn = false;
+  talkToken = 0;
+  talkBoot = '';
+  talkStopPending = false;
+}
+
+function observeHandsetTalk(s, epoch) {
+  if (talkBusy || epoch !== talkEpoch) return false;
+  txLive = s.ptt !== 'IDLE';
+  if (txOn && s.talk_limit_tx === talkToken && talkLimitAnnounced !== talkToken) {
+    talkLimitAnnounced = talkToken;
+    log('已达发射超时', 'good');
+  }
+  if (!txLive || (talkBoot && s.boot_id && s.boot_id !== talkBoot)) clearHandsetTalk();
+  return true;
+}
+
+async function stopHandsetTalk() {
+  if (talkBusy) return false;
+  if (!txOn) return true;
+  talkBusy = true;
+  talkStopPending = true;
+  const token = talkToken;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const boot = talkBoot ? '&boot_id=' + encodeURIComponent(talkBoot) : '';
+    const r = await fetch('/api/talk?on=0&tx=' + token + boot, {signal:controller.signal, cache:'no-store'});
+    const j = await r.json();
+    const ended = j.ended === true && j.tx === token;
+    const legacyEnded = j.ended === undefined && j.err === 'transmission token no longer owns TALK';
+    if (!r.ok || (j.tx !== undefined && j.tx !== token) || (j.ok !== true && !ended && !legacyEnded)) {
+      throw Error(j.err || ('HTTP ' + r.status));
+    }
+    clearHandsetTalk();
+    log(j.ok ? '手台已接受本次停止请求' : '手台已确认本次对讲结束', 'good');
+    return true;
+  } catch (e) {
+    log('停止发射未确认，请重试停止：' + e.message, 'err');
+    return false;
+  } finally {
+    clearTimeout(timer);
+    talkBusy = false;
+    ++talkEpoch;
+    applyMode(window._st?.intercom?.mode ?? 0);
+    void refreshMeter();
+  }
+}
+
 async function toggleTalk() {
   if (talkBusy) return;
+  if (txOn) { await stopHandsetTalk(); return; }
+  if (txLive) return;
   talkBusy = true;
   try {
-  if (txOn) {
-    const r = await fetch('/api/talk?on=0&tx=' + talkToken);
+    const r = await fetch('/api/talk?on=1&confirm=1', {cache:'no-store'});
     const j = await r.json();
-    if (!j.ok) log('本次对讲已结束: ' + (j.err || ''), 'err');
-    txOn = false; txLive = false;
-    refresh();
-    return;
-  }
-  const r = await fetch('/api/talk?on=1&confirm=1');
-  const j = await r.json();
-  if (j.ok) {
-    txOn = true; txLive = true;
-    talkToken = j.tx;
-    log('PTT 发射已启动（限时 ' + j.seconds + ' 秒）', 'good');
-    refresh();
-  } else {
-    log('发射被拒绝: ' + j.err, 'err');
-  }
+    if (r.ok && j.ok === true && Number.isInteger(j.tx) && j.tx > 0) {
+      txOn = true; txLive = true;
+      talkToken = j.tx;
+      talkBoot = j.boot_id || '';
+      log('PTT 发射已启动（限时 ' + j.seconds + ' 秒）', 'good');
+    } else {
+      log('发射未确认: ' + (j.err || '手台未返回有效话段'), 'err');
+    }
   } catch (e) { log('PTT 请求失败: ' + e, 'err'); }
-  finally { talkBusy = false; }
+  finally {
+    talkBusy = false;
+    ++talkEpoch;
+    applyMode(window._st?.intercom?.mode ?? 0);
+    void refreshMeter();
+  }
 }
 $('txBtn').onclick = toggleTalk;
 $('txBtnMob').onclick = toggleTalk;
 
 
-function applyMode(m, liveTx) {
-  if (liveTx !== undefined) txLive = !!liveTx;
+function applyMode(m) {
   const els = document.querySelectorAll('[data-modes]');
   for (let i = 0; i < els.length; i++) {
     const el = els[i];
@@ -5883,12 +5933,10 @@ function applyMode(m, liveTx) {
   for (let i = 0; i < bs.length; i++) {
     bs[i].className = (+bs[i].dataset.m === m) ? 'on' : '';
   }
-  /* liveTx comes from /api/live (1 Hz) so a press on the physical PTT key shows
-   * up at once; the 3 s status poll falls back to the locally tracked flag. */
-  const on = txLive;
-  const label = on
-    ? (m >= 1 ? '■ 停止网络对讲' : '■ 停止电台发射')
-    : (m >= 1 ? '● 开始网络对讲 (PTT)' : '● 开始电台发射 (PTT)');
+  let label = m >= 1 ? '● 开始网络对讲 (PTT)' : '● 开始电台发射 (PTT)';
+  if (talkStopPending) label = '■ 重试停止本次发射';
+  else if (txOn) label = m >= 1 ? '■ 停止网络对讲' : '■ 停止电台发射';
+  else if (txLive) label = '手台发射中';
   setPttLabel($('txBtn'), label);
   setPttLabel($('txBtnMob'), label);
   showSub();
@@ -5928,11 +5976,13 @@ function pttText(s, isTx) {
 
 async function refreshMeter() {
   if (panelMeterBusy) return; panelMeterBusy = true;
+  const readTalkEpoch = talkEpoch;
   try {
     const s = await panelReadJson('/api/live');
     if (!s || typeof s.ptt !== 'string') throw Error('实时状态格式错误');
     panelLiveFails = 0;
     panelSeen();
+    if (!observeHandsetTalk(s, readTalkEpoch)) return;
     const isTx = s.ptt !== 'IDLE';
 
     $('hbDot').style.background = isTx ? 'var(--rose)' : 'var(--emerald)';
@@ -5951,11 +6001,7 @@ async function refreshMeter() {
      * button, so without this the panel would keep saying "开始网络对讲" for up
      * to 3 s after the key was pressed.
      */
-    applyMode(s.ic_mode, isTx);
-    if (txOn && s.talk_limit_tx === talkToken && talkLimitAnnounced !== talkToken) {
-      talkLimitAnnounced = talkToken;
-      log('已达发射超时', 'good');
-    }
+    applyMode(s.ic_mode);
     $('talkTime').hidden = !(isTx && Number.isFinite(s.talk_left_ms));
     if (!$('talkTime').hidden) {
       $('talkTime').textContent = s.talk_left_ms > 0
@@ -5992,7 +6038,7 @@ async function refreshMeter() {
     const rfBlocked = (s.ic_mode === 0 || s.rf_tx) && (!window._radio || !window._radio.ready);
     [$('txBtn'), $('txBtnMob')].forEach(function(b) {
       if (!b) { return; }
-      b.disabled = (netBlocked || rfBlocked) && !isTx;
+      b.disabled = !txOn && (isTx || netBlocked || rfBlocked);
       b.title = (rfBlocked && !isTx) ? '射频待设置：请确认模块频段并提交收发频率' : (netBlocked && !isTx)
         ? (s.ic_mode === 2 ? '中继未就绪 · 请检查服务器连接' : '公网直连未就绪 · 请检查对端连接')
         : '';
@@ -6131,7 +6177,6 @@ async function refresh() {
     $('mToggleMob').textContent = monOn ? '守听: 开' : '守听: 关';
     $('mToggleMob').className = (monOn ? 'ok-btn' : 'pri') + ' m-mon';
 
-    if (txOn && s.ptt === 'IDLE') txOn = false;
     /* txState and the button classes belong to refreshMeter (1 Hz, driven by the
      * real PTT state, so a physical key press shows up within a second). */
     applyMode(s.intercom.mode);
@@ -6584,12 +6629,7 @@ refresh();
   let current='talk',busy=false;const scroll={};
   async function release(){
     if(talkBusy){notice.textContent='发话请求处理中，请稍后再切换。';return false;}
-    if(txOn){
-      const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),3000);let j;
-      try{const r=await fetch('/api/talk?on=0&tx='+talkToken,{signal:controller.signal,cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);j=await r.json();}finally{clearTimeout(timer);}
-      if(!j.ok){notice.textContent='未确认停止发射，请先点击停止发射再切换。';return false;}
-      txOn=false;txLive=false;await refresh();
-    }
+    if(txOn && !await stopHandsetTalk()){notice.textContent='未确认停止发射，请重试停止本次发射。';return false;}
     if(SDR.ptt||SDR.keyed||SDR.keyPending)sdrPttUp();
     if(SDR.releasePending && await SDR.releasePending===false){notice.textContent='未确认停止浏览器发射，请重试停止。';retry.hidden=false;return false;}
     return true;

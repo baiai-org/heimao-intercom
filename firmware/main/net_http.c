@@ -1343,7 +1343,7 @@ static esp_err_t h_live(httpd_req_t *req)
              "\"ptt\":\"%s\",\"mode\":\"%s\",\"ic_mode\":%d,\"net_ready\":%s,"
              "\"rf_tx\":%s,\"rf_key\":%s,\"vsmp\":%u,\"ipk\":%d,\"opk\":%d,\"bgtx\":%d,"
              "\"bias\":%d,\"base\":%d,\"bpk\":%d,\"sqgpio\":%d,"
-             "\"talk_left_ms\":%ld,\"talk_limit_tx\":%lu}",
+             "\"talk_left_ms\":%ld,\"talk_limit_tx\":%lu,\"boot_id\":\"%s\"}",
              voice_get_squelch_peak(),
              st ? st->rssi : -1,
              voice_squelch_open() ? "true" : "false",
@@ -1359,7 +1359,7 @@ static esp_err_t h_live(httpd_req_t *req)
              voice_take_meter_in(), voice_take_meter_out(), voice_get_bgtx(),
              voice_get_bias(), voice_get_bias_base(), voice_take_block_peak(),
              voice_get_sq_gpio(), talk_left > 0 ? (long)((talk_left + 999) / 1000) : 0L,
-             (unsigned long)ptt_last_talk_limit());
+             (unsigned long)ptt_last_talk_limit(), radio_activity_boot_id());
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
 }
@@ -2674,11 +2674,18 @@ static esp_err_t h_talk(httpd_req_t *req)
     if (!on) {
         /* The audio task finishes the current generation before unkeying. */
         const uint32_t token = sdr_query_id(req, "tx");
-        if (!voice_request_talk_end_for(token)) {
-            return send_result(req, false, "transmission token no longer owns TALK");
+        char boot[16];
+        char reply[120];
+        query_str(req, "boot_id", boot, sizeof(boot));
+        if ((boot[0] && strcmp(boot, radio_activity_boot_id()) != 0) ||
+                !voice_request_talk_end_for(token)) {
+            snprintf(reply, sizeof(reply), "{\"ok\":false,\"ended\":true,\"tx\":%lu,"
+                     "\"err\":\"transmission token no longer owns TALK\"}", (unsigned long)token);
+            return send_json(req, reply);
         }
         ESP_LOGW(TAG, "web: PTT release requested (tail pending)");
-        return send_result(req, true, NULL);
+        snprintf(reply, sizeof(reply), "{\"ok\":true,\"tx\":%lu}", (unsigned long)token);
+        return send_json(req, reply);
     }
 
     /* Explicit confirmation, so a stray GET (a prefetch, a link scanner) can
@@ -2708,9 +2715,9 @@ static esp_err_t h_talk(httpd_req_t *req)
 
     const uint32_t token = voice_talk_token();
     s_web_talk_token = token;
-    char reply[80];
-    snprintf(reply, sizeof(reply), "{\"ok\":true,\"tx\":%lu,\"seconds\":%u}",
-             (unsigned long)token, tx_timeout_seconds());
+    char reply[96];
+    snprintf(reply, sizeof(reply), "{\"ok\":true,\"tx\":%lu,\"seconds\":%u,\"boot_id\":\"%s\"}",
+             (unsigned long)token, tx_timeout_seconds(), radio_activity_boot_id());
     return send_json(req, reply);
 }
 

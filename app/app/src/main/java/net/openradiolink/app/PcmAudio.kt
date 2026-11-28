@@ -15,11 +15,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
@@ -41,7 +37,7 @@ class PcmAudio(
         Thread({android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);task.run()},"orl-microphone")
     }.asCoroutineDispatcher()
     private val incoming=Channel<ByteArray>(4,BufferOverflow.DROP_OLDEST)
-    private val acknowledgments=ConcurrentHashMap<Long,CompletableDeferred<JSONObject>>()
+    private val acknowledgments=PttAcknowledgments(sid)
     private val sequence=AtomicLong(0)
     @Volatile private var closed=false
     @Volatile private var recording=false
@@ -50,8 +46,7 @@ class PcmAudio(
     @Volatile private var recorder: AudioRecord?=null
     private var microphoneInput:MicrophoneInput?=null
     private var recordJob: Job?=null
-    private var senderJob: Job?=null
-    private var outgoing: Channel<ByteArray>?=null
+    @Volatile private var httpSender: HttpPcmSender?=null
     private var track: AudioTrack?=null
     private val audioManager=context.getSystemService(AudioManager::class.java)
     private var focusRequest: AudioFocusRequest?=null
@@ -107,7 +102,7 @@ class PcmAudio(
                         if(RadioActivitySample.parse(state,api.deviceId)!=null) {
                             lastActivityAt=android.os.SystemClock.elapsedRealtime();onActivity(state)
                         }
-                    } else if (state.optLong("sid")==sid) acknowledgments.remove(state.optLong("id"))?.complete(state)
+                    } else acknowledgments.receive(state)
                 }
             }
             override fun onMessage(webSocket: WebSocket,bytes: ByteString) {
@@ -115,10 +110,11 @@ class PcmAudio(
             }
             override fun onClosing(webSocket: WebSocket,code: Int,reason: String) { webSocket.close(code,reason) }
             override fun onClosed(webSocket: WebSocket,code: Int,reason: String) {
+                acknowledgments.failAll(IOException("音频连接已关闭"))
                 if (!closed && transportReady && socket===webSocket) fault(IOException("音频连接已关闭"))
             }
             override fun onFailure(webSocket: WebSocket,t: Throwable,response: Response?) {
-                acknowledgments.values.forEach { it.completeExceptionally(t) };acknowledgments.clear()
+                acknowledgments.failAll(t)
                 if (!opened.isCompleted) opened.completeExceptionally(t)
                 else if (!closed && transportReady && socket===webSocket) fault(t)
             }
@@ -152,49 +148,36 @@ class PcmAudio(
     }
 
     suspend fun ptt(on: Boolean,tx: Long): JSONObject {
+        if (socket!=null && transportReady) return awaitPtt(sendPtt(on,tx))
         val id=sequence.incrementAndGet()
-        val ws=socket
-        val reply=if (ws!=null && transportReady) {
-            val pending=CompletableDeferred<JSONObject>();acknowledgments[id]=pending
-            try {
-                if (!ws.send("ptt${if(on)1 else 0}:$sid:$tx:$id")) throw IOException("PTT 指令发送失败")
-                withTimeout(3000) { pending.await() }
-            } finally { acknowledgments.remove(id) }
-        } else api.sdrPtt(sid,tx,on,id,realtime)
+        val reply=api.sdrPtt(sid,tx,on,id,realtime)
         RadioStateRules.validatePtt(reply,sid,tx,id)
         if(realtime)reply.optJSONObject("activity")?.let(onActivity)
         return reply
     }
 
-    /**
-     * Send PTT ON/OFF over the WebSocket without waiting for the ACK.
-     * Returns the correlation id, or 0 when there is no live WebSocket.
-     * Call [awaitPtt] later; this lets the caller start the microphone (and
-     * release the PTT lock) without a 3 s ACK hold.
-     */
-    fun sendPtt(on: Boolean,tx: Long): Long {
-        val ws=socket ?: return 0L
-        if(!transportReady) return 0L
+    internal fun sendPtt(on: Boolean,tx: Long): PttAcknowledgments.Pending {
+        val ws=socket ?: throw IOException("音频连接已关闭")
+        if(!transportReady) throw IOException("音频连接尚未就绪")
         val id=sequence.incrementAndGet()
-        val pending=CompletableDeferred<JSONObject>()
-        acknowledgments[id]=pending
+        val pending=acknowledgments.register(id,tx)
         return try {
             if (!ws.send("ptt${if(on)1 else 0}:$sid:$tx:$id")) throw IOException("PTT 指令发送失败")
-            id
-        } catch (_: Exception) {
-            acknowledgments.remove(id);0L
+            pending
+        } catch (error: Exception) {
+            acknowledgments.discard(pending)
+            throw error
         }
     }
 
-    suspend fun awaitPtt(id: Long, sid: Long, tx: Long): JSONObject {
-        try {
-            val reply=withTimeout(3000) {
-                acknowledgments[id]?.await() ?: throw IOException("PTT 应答丢失")
-            }
-            RadioStateRules.validatePtt(reply,sid,tx,id)
-            return reply
-        } finally { acknowledgments.remove(id) }
+    internal suspend fun awaitPtt(request: PttAcknowledgments.Pending): JSONObject {
+        val reply=acknowledgments.await(request)
+        RadioStateRules.validatePtt(reply,sid,request.tx,request.id)
+        if(realtime)reply.optJSONObject("activity")?.let(onActivity)
+        return reply
     }
+
+    internal fun discardPtt(request: PttAcknowledgments.Pending)=acknowledgments.discard(request)
 
     @SuppressLint("MissingPermission")
     fun startMicrophone(tx: Long) {
@@ -202,16 +185,9 @@ class PcmAudio(
         val input=MicrophoneInput.open(context);microphoneInput=input
         val record=input.recorder
         recorder=record;recording=true
-        val queue=Channel<ByteArray>(16);outgoing=queue
-        if (socket==null) senderJob=scope.launch {
-            try {
-                for (first in queue) {
-                    val out=ByteArrayOutputStream(8192);out.write(first)
-                    while (out.size()+640<=8192) out.write(queue.tryReceive().getOrNull() ?: break)
-                    api.sendPcm(sid,tx,out.toByteArray())
-                }
-            } catch (e: Exception) { if (!closed && recording && e !is CancellationException) fault(e) }
-        }
+        val sender=if(socket==null) HttpPcmSender(scope, { api.sendPcm(sid,tx,it) },
+            { error -> if(!closed && recording) fault(error) }) else null
+        httpSender=sender
         record.startRecording()
         recordJob=scope.launch(recordDispatcher) {
             val samples=ShortArray(320)
@@ -237,31 +213,43 @@ class PcmAudio(
                     val data=if(ws!=null)microphonePacket(samples,count,sid,tx) else microphonePacket(samples,count)
                     if (ws!=null) {
                         if (ws.queueSize()>32768 || !ws.send(data.toByteString())) throw IOException("发话网络积压，已停止麦克风")
-                    } else if (queue.trySend(data).isFailure) throw IOException("发话网络过慢，已停止麦克风")
+                    } else if (sender?.offer(data)!=true) throw IOException("发话网络过慢，已停止麦克风")
                 }
             } catch (e: Exception) { if (!closed && recording && e !is CancellationException) fault(e) }
         }
     }
-    fun stopMicrophone() {
+    private fun stopCapture() {
         recording=false
         runCatching { recorder?.stop() }
-        recordJob?.cancel();outgoing?.close();senderJob?.cancel()
+        recordJob?.cancel()
     }
 
-    suspend fun finishMicrophone() {
-        /* The board owns the courtesy tone: it plays its configured tail after
-         * the last PCM and mirrors it into the network stream.  The phone only
-         * stops capturing and lets the sender drain. */
-        stopMicrophone();recordJob?.join();senderJob?.join()
-        runCatching { microphoneInput?.release() };microphoneInput=null;recorder=null
-        recordJob=null;senderJob=null;outgoing=null
+    fun stopMicrophone() {
+        abortHttpSend()
+        stopCapture()
+    }
+
+    internal fun abortHttpSend() { httpSender?.abort() }
+
+    suspend fun finishMicrophone(drain: Boolean=false): Boolean {
+        val sender=httpSender
+        if (!drain) sender?.abort()
+        stopCapture()
+        return try {
+            recordJob?.join()
+            sender?.finish() ?: true
+        } finally {
+            sender?.abort()
+            runCatching { microphoneInput?.release() };microphoneInput=null;recorder=null
+            recordJob=null;httpSender=null
+        }
     }
     suspend fun close() {
         if (closed) return
         closed=true;transportReady=false
         finishMicrophone()
         socket?.let { it.close(1000,"session closed");it.cancel() };socket=null
-        acknowledgments.values.forEach { it.cancel() };acknowledgments.clear()
+        acknowledgments.failAll(IOException("音频会话已关闭"))
         incoming.close();scope.cancel()
         runCatching { track?.pause();track?.flush();track?.release() };track=null
         if (Build.VERSION.SDK_INT>=26) focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }

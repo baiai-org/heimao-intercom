@@ -26,7 +26,20 @@ typedef StaticSemaphore_t *SemaphoreHandle_t;
 static uint32_t clock_ms = 1000;
 static int64_t esp_timer_get_time(void) { return 1000 * clock_ms; }
 static uint32_t esp_random(void) { return 100; }
-static void *heap_caps_calloc(size_t n, size_t size, int caps) { (void)caps; return calloc(n, size); }
+static unsigned allocations, fail_allocation, outstanding;
+static void *heap_caps_calloc(size_t n, size_t size, int caps)
+{
+    (void)caps;
+    if (++allocations == fail_allocation) { return NULL; }
+    void *ptr = calloc(n, size);
+    if (ptr) { ++outstanding; }
+    return ptr;
+}
+static void heap_caps_free(void *ptr)
+{
+    if (ptr) { assert(outstanding); --outstanding; }
+    free(ptr);
+}
 static SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *lock) { return lock; }
 static int xSemaphoreTake(SemaphoreHandle_t lock, int ticks)
 {
@@ -50,7 +63,18 @@ int main(void)
     int16_t block[320] = {0};
     audio_spectrum_tap(SPECTRUM_RF_SPEAKER, block, 320);
     assert(!s_state);
+    for (unsigned fail = 1; fail <= 2; ++fail) {
+        allocations = 0;
+        fail_allocation = fail;
+        assert(audio_spectrum_read(0, 0, false, SPECTRUM_AUTO, reply) == 0);
+        assert(outstanding == 0 && !s_state && !s_taps && !leased(clock_ms));
+        audio_spectrum_tap(SPECTRUM_RF_SPEAKER, block, 320);
+        assert(atomic_load(&s_tap_head) == 0);
+    }
+    fail_allocation = 0;
     assert(audio_spectrum_read(0, 0, false, SPECTRUM_AUTO, reply) == SPECTRUM_HEADER_BYTES);
+    assert(outstanding == 2 && leased(clock_ms));
+    puts("PASS: either allocation can fail without retained memory or an active lease; retry succeeds");
     assert(!memcmp(reply, "APC\x03", 4) && !read_le32(reply + 36));
     clock_ms += 20;
     audio_spectrum_tap(SPECTRUM_RF_SPEAKER, block, 320);

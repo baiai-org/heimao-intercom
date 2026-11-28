@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from test_bridge_echo import ECHO_DISABLED
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -530,14 +531,14 @@ def main():
         directory = Path(temp)
         environment = dict(os.environ, TEMP=temp, TMP=temp, TMPDIR=temp)
         (directory / 'freertos').mkdir()
-        for name in ('bridge.c', 'bridge.h', 'audio_spectrum.h', 'rf_denoise.h', 'channel_control.c', 'channel_control.h', 'sa818_cfg.h', 'sa818_freq.h', 'tx_timeout.h'):
+        for name in ('bridge.c', 'bridge.h', 'bridge_echo.h', 'audio_spectrum.h', 'rf_denoise.h', 'channel_control.c', 'channel_control.h', 'sa818_cfg.h', 'sa818_freq.h', 'tx_timeout.h'):
             shutil.copy2(ROOT / 'firmware/main' / name, directory / name)
         (directory / 'stubs.h').write_text(STUBS, encoding='utf-8')
         for name in ('esp_err.h', 'esp_log.h', 'esp_timer.h', 'nvs.h',
                      'channels.h', 'audio_i2s.h', 'netcom.h', 'ptt.h', 'voice.h', 'voice_tail.h', 'rx_guard.h',
                      'freertos/FreeRTOS.h', 'freertos/semphr.h'):
             (directory / name).write_text('#include "stubs.h"\n', encoding='utf-8')
-        (directory / 'test.c').write_text(HARNESS, encoding='utf-8')
+        (directory / 'test.c').write_text(HARNESS + ECHO_DISABLED, encoding='utf-8')
         executable = directory / 'test.exe'
         subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
                         '-I', str(directory), str(directory / 'test.c'),

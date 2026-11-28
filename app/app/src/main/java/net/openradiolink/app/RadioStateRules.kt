@@ -28,9 +28,19 @@ internal object RadioStateRules {
     fun networkSummary(live:JSONObject,status:JSONObject):String? = if(networkBlock(live,status)==null)null
         else when(mode(live,status)){1->"公网直连 · 未连接其他手台";2->"网络中继 · 中继服务未连接";else->"网络转发 · 尚未连通对端"}
 
-    // A rejection reason belongs to this press only after all correlation IDs match.
+    fun matchesPtt(reply:JSONObject,sid:Long,tx:Long,id:Long):Boolean {
+        if (reply.optLong("sid")!=sid || reply.optLong("id")!=id) return false
+        // A refused ON echoes this request's id but reports the board's last
+        // accepted tx. Only a success may acknowledge ownership of this tx.
+        return when (reply.opt("ok")) {
+            true -> reply.optLong("tx",-1)==tx
+            false -> true
+            else -> false
+        }
+    }
+
     fun validatePtt(reply:JSONObject,sid:Long,tx:Long,id:Long):JSONObject {
-        if(reply.optLong("sid")!=sid || reply.optLong("tx")!=tx || reply.optLong("id")!=id)
+        if(!matchesPtt(reply,sid,tx,id))
             throw IOException("手台的 PTT 确认与本次请求不匹配，已取消发话，请重试")
         if(!reply.optBoolean("ok"))throw PttRejected(reply.optString("reason").ifBlank{"unknown"})
         return reply

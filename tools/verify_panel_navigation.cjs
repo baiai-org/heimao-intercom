@@ -109,7 +109,20 @@ async function assertEqSlotLayout(page, columns, filled) {
    if(p==='/api/device')json=identity;
    else if(p==='/api/wifi')json={...status.wifi,profiles:[],scan_running:false,offline_ms:0};
    else if(p==='/api/scan')json=[];
-   else if(p==='/api/talk'){assert.equal(url.searchParams.get('on'),'0');stops++;if(!refuseStop)status.ptt="IDLE";json={ok:!refuseStop};}
+   else if(p==='/api/talk'){
+    if(url.searchParams.get('on')==='1'){
+     assert.equal(status.ptt,'IDLE');assert.equal(url.searchParams.get('confirm'),'1');
+     status.ptt='TX';json={ok:true,tx:41,boot_id:'12345678',seconds:30};
+    }else{
+     assert.equal(url.searchParams.get('on'),'0');
+     if(url.searchParams.has('boot_id')){
+      assert.equal(url.searchParams.get('tx'),'41');assert.equal(url.searchParams.get('boot_id'),'12345678');
+     }
+     stops++;
+     if(refuseStop)return route.fulfill({status:409,json:{ok:false,err:'device mutation in progress'}});
+     status.ptt='IDLE';json={ok:true,tx:Number(url.searchParams.get('tx'))};
+    }
+   }
    else if(p==='/api/sdr_ptt'){assert.equal(url.searchParams.get('on'),'0');json={ok:true,sid:Number(url.searchParams.get('sid')),tx:Number(url.searchParams.get('tx')),id:Number(url.searchParams.get('id')),ptt:refuseStop};}
     else if(p==='/api/status')json={...status,tail:tailState()};
     else if(p==='/api/tail_upload'){
@@ -180,7 +193,7 @@ async function assertEqSlotLayout(page, columns, filled) {
    }
    else if(p==='/api/np2p/denied')json={ready:true,count:denied.length,limit:64,entries:denied};
    else if(p==='/api/radio')json=radio;
-   else if(p==='/api/live')json={ptt:'IDLE',rf_key:0,rf_tx:0,ic_mode:status.intercom.mode,rssi:80,peak:200,mod_sq:1};
+   else if(p==='/api/live')json={ptt:status.ptt,boot_id:'12345678',net_ready:true,rf_key:0,rf_tx:0,ic_mode:status.intercom.mode,rssi:80,peak:200,mod_sq:1};
    else if(p==='/api/channels')json=channels;
    else if(['/api/ctcss','/api/dcs'].includes(p))json=[];
    else if(p==='/api/set'){
@@ -222,6 +235,34 @@ async function assertEqSlotLayout(page, columns, filled) {
   });
   await page.goto('http://heimao.test/');
   await page.waitForFunction(()=>window._st&&document.querySelector('#rxGuard1 [data-rg="form"]').hidden===false);
+  const handset=page.locator('#txBtn');
+  await handset.click();
+  await page.waitForFunction(()=>document.getElementById('txBtn').textContent.includes('停止'));
+  refuseStop=true;
+  await handset.click();
+  await page.waitForFunction(()=>document.getElementById('txBtn').textContent.includes('重试停止'));
+  assert.equal(status.ptt,'TX');assert.equal(stops,1);
+  await page.locator('[data-page=network]').click();
+  await page.waitForFunction(()=>document.getElementById('panelNotice').textContent.includes('未确认停止'));
+  assert(await page.locator('[data-page-view=talk]').isVisible());assert.equal(stops,2);
+  refuseStop=false;
+  await page.locator('[data-page=network]').click();
+  await page.locator('[data-page-view=network]').waitFor();
+  assert.equal(status.ptt,'IDLE');assert.equal(stops,3);
+  await page.locator('[data-page=talk]').click();
+  status.ptt='TX'; // Another operator presses the physical PTT.
+  await page.waitForFunction(()=>document.getElementById('txBtn').disabled &&
+     document.getElementById('txBtn').textContent.includes('手台发射中'));
+  await page.locator('[data-page=network]').click();
+  await page.locator('[data-page-view=network]').waitFor();
+  assert.equal(stops,3,'navigation must leave a non-owned transmission alone');
+  status.ptt='IDLE';
+  await page.locator('[data-page=talk]').click();
+  await page.waitForFunction(()=>!document.getElementById('txBtn').disabled);
+  assert.deepEqual(errors,[]);
+  console.log('PASS: real handset button, rejected stop and navigation retry with same token and boot ID, other physical PTT left alone');
+  if(process.env.PANEL_TEST_FOCUS==='talk')return;
+  stops=0;
   assert.deepEqual(await page.locator('#lanPill a').evaluateAll(links=>links.map(a=>a.href)),
     ['https://192.0.2.1/','https://heimao-2.local/']);
 

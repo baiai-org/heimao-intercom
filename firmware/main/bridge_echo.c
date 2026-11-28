@@ -65,6 +65,7 @@ void bridge_echo_init(void)
 void bridge_echo_cancel(void)
 {
     bool was_keyed = false;
+    ptt_control_lock();
     portENTER_CRITICAL(&s_mux);
     if (s_state == BRIDGE_ECHO_KEYED) {
         was_keyed = true;
@@ -78,12 +79,14 @@ void bridge_echo_cancel(void)
     if (was_keyed) {
         (void)ptt_echo_key(false, 0);
     }
+    ptt_control_unlock();
 }
 
 void bridge_echo_context(uint8_t mode, bool active)
 {
     active = active && (mode == 1 || mode == 2);
     bool was_keyed = false;
+    ptt_control_lock();
     portENTER_CRITICAL(&s_mux);
     if (s_mode != mode || s_active != active) {
         was_keyed = (s_state == BRIDGE_ECHO_KEYED);
@@ -97,6 +100,7 @@ void bridge_echo_context(uint8_t mode, bool active)
     if (was_keyed) {
         (void)ptt_echo_key(false, 0);
     }
+    ptt_control_unlock();
 }
 
 void bridge_echo_on_rx_end(uint8_t mode, uint32_t rx_ms, const char *end_reason)
@@ -129,6 +133,10 @@ void bridge_echo_on_rx_end(uint8_t mode, uint32_t rx_ms, const char *end_reason)
 
 void bridge_echo_tick(void)
 {
+    /* Pair the state decision with its pad operation under PTT ownership.
+     * Cancel, mode changes and disable use the same lock order: PTT, then
+     * the short echo-state spinlock. No PTT operation runs inside the spinlock. */
+    ptt_control_lock();
     const int64_t now = esp_timer_get_time();
     bool start_key = false;
     bool stop_key = false;
@@ -176,12 +184,10 @@ void bridge_echo_tick(void)
                 s_armed_dur_ms = 0;
             }
             portEXIT_CRITICAL(&s_mux);
-        } else {
-            ESP_LOGI(TAG, "pseudo-echo keyed (%lu ms)", (unsigned long)dur_ms);
+            start_key = false;
         }
     } else if (stop_key) {
         (void)ptt_echo_key(false, 0);
-        ESP_LOGI(TAG, "pseudo-echo released (settle %u ms)", (unsigned)BRIDGE_ECHO_SETTLE_MS);
     } else if (bridge_echo_keyed() && !ptt_echo_keyed()) {
         /* Preempted by a higher-priority TX owner (NETWORK/TALK/SDR) or watchdog. */
         portENTER_CRITICAL(&s_mux);
@@ -191,6 +197,12 @@ void bridge_echo_tick(void)
             s_armed_dur_ms = 0;
         }
         portEXIT_CRITICAL(&s_mux);
+    }
+    ptt_control_unlock();
+    if (start_key) {
+        ESP_LOGI(TAG, "pseudo-echo keyed (%lu ms)", (unsigned long)dur_ms);
+    } else if (stop_key) {
+        ESP_LOGI(TAG, "pseudo-echo released (settle %u ms)", (unsigned)BRIDGE_ECHO_SETTLE_MS);
     }
 }
 
@@ -287,8 +299,10 @@ esp_err_t bridge_echo_configure(uint8_t mode, const char *value)
         if (err == ESP_OK) { err = nvs_commit(h); }
         nvs_close(h);
     }
-    bool need_unkey = false;
     if (err == ESP_OK) {
+        bool need_unkey = false;
+        /* Keep flash writes outside the PTT transaction. */
+        ptt_control_lock();
         portENTER_CRITICAL(&s_mux);
         s_cfg = cfg;
         if (mode == s_mode && !next.enabled) {
@@ -300,10 +314,11 @@ esp_err_t bridge_echo_configure(uint8_t mode, const char *value)
             }
         }
         portEXIT_CRITICAL(&s_mux);
+        if (need_unkey) {
+            (void)ptt_echo_key(false, 0);
+        }
+        ptt_control_unlock();
     }
     xSemaphoreGive(s_save_lock);
-    if (need_unkey) {
-        (void)ptt_echo_key(false, 0);
-    }
     return err;
 }

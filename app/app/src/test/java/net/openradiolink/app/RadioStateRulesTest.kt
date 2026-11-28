@@ -23,14 +23,19 @@ class RadioStateRulesTest {
         val reply=JSONObject("""{"ok":false,"sid":10,"tx":4,"id":3,"reason":"network_not_ready"}""")
         val rejection=assertThrows(PttRejected::class.java){RadioStateRules.validatePtt(reply,10,4,3)}
         assertEquals("network_not_ready",rejection.reason)
-        val stale=assertThrows(IOException::class.java){RadioStateRules.validatePtt(reply,10,5,3)}
+        val previousTx=assertThrows(PttRejected::class.java){RadioStateRules.validatePtt(reply,10,5,3)}
+        assertEquals("network_not_ready",previousTx.reason)
+        val stale=assertThrows(IOException::class.java){RadioStateRules.validatePtt(reply,10,5,2)}
         assertFalse(stale is PttRejected)
+        val otherSession=assertThrows(IOException::class.java){RadioStateRules.validatePtt(reply,11,5,3)}
+        assertFalse(otherSession is PttRejected)
         assertTrue(RadioStateRules.rejection(rejection.reason,1).contains("尚未连接到其他手台"))
         assertFalse(RadioStateRules.rejection(rejection.reason,1,true).contains("尚未连接到其他手台"))
     }
     @Test fun successfulAndCancelledRepliesKeepCorrelationChecks() {
         val ok=JSONObject("""{"ok":true,"sid":10,"tx":4,"id":3,"ptt":true}""")
         assertSame(ok,RadioStateRules.validatePtt(ok,10,4,3))
+        assertThrows(IOException::class.java){RadioStateRules.validatePtt(ok,10,5,3)}
         assertThrows(IOException::class.java){RadioStateRules.validatePtt(ok,11,4,3)}
         assertFalse(RadioStateRules.rejection("busy",1).contains("未连接到其他手台"))
     }

@@ -182,7 +182,7 @@ class DeviceManager(private val context: Context) {
     }
     internal fun releaseAppInstall() { appInstallReserved=false }
     fun pttDown(id: String) { if(appInstallReserved)return;slot.current?.takeIf{it.profile.id==id && !view.value.maintenance}?.beginPress() }
-    fun pttUp(id: String) { slot.current?.takeIf{it.profile.id==id}?.cancelPress() }
+    fun pttUp(id: String, releasedByUser: Boolean=false) { slot.current?.takeIf{it.profile.id==id}?.cancelPress(drain=releasedByUser) }
     fun toggleListening(id: String)=action(id) { if(view.value.listening)stopListening() else if(!appInstallReserved)startListening() }
     fun saveDraft(id: String,key: String,value: String) { scope.launch { runCatching { store.draft(id,key,value) }.onFailure { message(it.message ?: "草稿保存失败") } } }
     fun discover(enabled: Boolean) {

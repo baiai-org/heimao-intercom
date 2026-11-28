@@ -582,7 +582,7 @@ class BoardSession(
         perform {
             var t=0L
             var pipe:PcmAudio?=null
-            var ackId=0L
+            var pending:PttAcknowledgments.Pending?=null
             var currentLive:JSONObject?=null
             var attemptMode:Int?=null
             try {
@@ -610,18 +610,19 @@ class BoardSession(
                         /* Fire the ON frame, start capture at once, and only
                          * wait for its ACK outside this lock: a blocked ACK
                          * must never delay the operator's release. */
-                        ackId=pipe.sendPtt(true,t)
-                        if (ackId==0L) throw IOException("PTT 指令发送失败")
+                        pending=pipe.sendPtt(true,t)
                         pipe.startMicrophone(t)
                     } else {
                         val reply=pipe.ptt(true,t)
                         check(reply.optBoolean("ptt")) { "手台尚未进入发话状态" }
+                        if (ticket!=press.get() || !canRecord()) return@perform
                         pipe.startMicrophone(t)
                     }
                 }
-                if (ackId!=0L) {
-                    val reply=pipe!!.awaitPtt(ackId,sid,t)
-                    if (ticket!=press.get() || !canRecord()) throw CancellationException("press released")
+                val request=pending
+                if (request!=null) {
+                    val reply=pipe!!.awaitPtt(request)
+                    if (ticket!=press.get() || !canRecord()) return@perform
                     check(reply.optBoolean("ptt")) { "手台尚未进入发话状态" }
                     publish { it.copy(ptt=true,pttPending=false,pttReason="正在发话",audioSid=sid,audioTx=t) }
                 } else if (t!=0L) {
@@ -629,16 +630,21 @@ class BoardSession(
                 }
                 if (t != 0L && capabilities.optInt("tx_timeout") >= 1) watchTransmitLimit(sid, t)
             } catch (e: Exception) {
-                audio?.stopMicrophone();microphoneType(false)
-                if (e is PttRejected) {
+                // A release that raced the ON reply already owns this ending.
+                // Never abort its drain or send a second OFF from the ON waiter.
+                if (t!=0L) {
                     pttLock.withLock {
-                        if (heldTx == t) {
+                        if (ticket!=press.get() || heldTx!=t || audio!==pipe) return@perform
+                        pipe?.finishMicrophone()
+                        microphoneType(false)
+                        if (e is PttRejected) {
                             heldTx = 0L
                             pttMayBeActive = false
                         }
                     }
-                } else if (t != 0L) {
-                    runCatching { withTimeout(3000) { api.json("api/sdr_ptt?on=0&sid=$sid&tx=$t&id=0") } }
+                    if (e !is PttRejected) {
+                        runCatching { withTimeout(3000) { api.json("api/sdr_ptt?on=0&sid=$sid&tx=$t&id=0") } }
+                    }
                 }
                 publish { it.copy(ptt=false,pttPending=false) }
                 if(e is PttRejected) {
@@ -654,7 +660,10 @@ class BoardSession(
                     val ready=latest.optBoolean("net_ready").takeIf{latest.has("net_ready")}
                     throw PttDenied(RadioStateRules.rejection(e.reason,RadioStateRules.mode(latest,view.value.status) ?: attemptMode,ready),e)
                 }
+                if (e is TimeoutCancellationException) throw IOException("发话应答超时",e)
                 if (e !is CancellationException) throw e
+            } finally {
+                pending?.let { pipe?.discardPtt(it) }
             }
         }
     }
@@ -691,14 +700,17 @@ class BoardSession(
             break
         }
     }
-    fun cancelPress() {
-        press.incrementAndGet()
-        if (!closed) scope.launch { runCatching { stopPtt() }.onFailure { report(it) } }
+    fun cancelPress(drain: Boolean=false) {
+        val ticket=press.incrementAndGet()
+        if (!drain) audio?.abortHttpSend()
+        if (!closed) scope.launch { runCatching { stopPtt(drain,ticket) }.onFailure { report(it) } }
     }
-    suspend fun stopPtt()=pttLock.withLock {
+    private suspend fun stopPtt(drain: Boolean=false, releaseTicket: Long?=null)=pttLock.withLock {
+        if (releaseTicket!=null && releaseTicket!=press.get()) return@withLock
         val wasHeld=pttMayBeActive || view.value.ptt || view.value.pttPending
         /* The board appends its selected tail after the microphone stops. */
-        audio?.finishMicrophone();audio?.stopMicrophone();microphoneType(false)
+        val flushed=audio?.finishMicrophone(drain) ?: true
+        microphoneType(false)
         if (wasHeld && sid!=0L && tx!=0L) {
             val s=sid; val t=if(heldTx!=0L) heldTx else tx
             var confirmed=false
@@ -748,6 +760,8 @@ class BoardSession(
             }
             if(!confirmed && !closed) {
                 publish { it.copy(error=if(detail.isEmpty())"未能确认发射已停止" else "未能确认发射已停止（$detail）") }
+            } else if(drain && !flushed && !closed) {
+                publish { it.copy(error="网络未能在松键时发完最后一段语音") }
             }
             pttMayBeActive=false
         }

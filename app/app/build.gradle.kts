@@ -9,8 +9,8 @@ android {
         applicationId = "net.openradiolink.app"
         minSdk = 24
         targetSdk = 37
-        versionCode = 48
-        versionName = "1.2.36-heimao"
+        versionCode = 49
+        versionName = "1.2.37-heimao"
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {

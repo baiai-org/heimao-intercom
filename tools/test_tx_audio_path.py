@@ -5,6 +5,7 @@ import re
 import subprocess
 import tempfile
 
+from test_bridge_echo import ECHO_DISABLED
 from test_np_peer_runtime import function
 from test_rf_denoise import compile_executable
 
@@ -391,7 +392,7 @@ typedef {prefix}_tx_item_t tx_item_t;
         setup = P2P
         sender = "send_audio_to_all np_tx_task"
     functions = f"{prefix}_enqueue_pcm {api if relay else prefix}_tx_fits {room} {sender} {api}_tx_sample {api}_tx_end"
-    return "\n".join((ENV, f"#define MODE {mode}", depth_def, setup, item, mapped, QUEUE, extracts(source, functions), BRIDGE,
+    return "\n".join((ENV, ECHO_DISABLED, f"#define MODE {mode}", depth_def, setup, item, mapped, QUEUE, extracts(source, functions), BRIDGE,
         extracts(netcom, "netcom_tx_sample_until netcom_tx_room netcom_tx_end"),
         "#define DENOISE_LEVEL_FIELD ((1u << DENOISE_LEVEL_BITS) - 1u)",
         extracts(bridge, "bridge_denoise_route denoise_level_shift bridge_denoise_level bridge_rx_end_locked "

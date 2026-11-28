@@ -43,14 +43,14 @@ r11-84 新增发射后接收抑制：`/api/set` 的 `rx_guard_p2p` / `rx_guard_r
 | `/api/provision` | GET | 405，明确要求用 POST（凭据不许进 URL） | — |
 | `/api/done` | GET | 由操作者结束配网，关闭 setup AP | 是 |
 | `/api/status` | GET | 全量状态快照（约 4.6 KB 缓冲，字段最多） | 否 |
-| `/api/live` | GET | 轻量实时量（表头、PTT、静噪灯），面板 1 Hz 轮询用 | 否 |
+| `/api/live` | GET | 轻量实时量（表头、PTT、静噪灯）；r11-136 起同时返回本次启动的 `boot_id` | 否 |
 | `/api/radio` | GET | SA818 频段/型号/上下限/就绪状态/功率与 HL 引脚 | 否 |
 | `/api/activity` | GET | 射频与网络收发活动快照（`type:"activity"`） | 否 |
 | `/api/channels` | GET | 全部已存信道（最多 99 条） | 否 |
 | `/api/channel` | GET | `save` / `load` / `edit` / `del` 单个信道（query 参数） | 是 |
 | `/api/ctcss`、`/api/dcs` | GET | 模拟/数字亚音码表 | 否 |
 | `/api/set` | GET / POST | 单键改参数（`k`/`v`），见下文键表 | 是 |
-| `/api/talk` | GET | 网页发话：`confirm=1` 起发（`secs` 5..60），`on=0&tx=` 停止 | 是 |
+| `/api/talk` | GET | 网页使用手台麦克风发话，`on=1&confirm=1` 开始，`on=0&tx=<话段令牌>` 请求停止，可附 `boot_id` | 是 |
 | `/api/tail_upload` | POST | 上传尾音 WAV/MP3（原始字节，非 multipart），≤512 KB | 是 |
 | `/api/ota` | POST | 上传应用固件（原始 `.bin`），成功即重启 | 是 |
 | `/api/firmware.bin` | GET | 下载当前运行分区镜像（先 `esp_image_verify`） | 否 |
@@ -75,6 +75,12 @@ r11-84 新增发射后接收抑制：`/api/set` 的 `rx_guard_p2p` / `rx_guard_r
 源码位置：`firmware/main/net_http.c:2817-2866`（路由表）、`firmware/main/net_http.c:2870-2895`（控制权判定与分发）、`firmware/main/app_control.c:139-179`（`/api/control`）。
 
 ## HTTP 发话确认
+
+网页使用手台麦克风时，`/api/talk` 的开始应答包含 `ok`、话段令牌 `tx` 和当前限时秒数 `seconds`。r11-136 增加八位十六进制字符串 `boot_id`。客户端应保存本轮的 `tx` 与 `boot_id`，并在停止请求中原样带回两者。旧版客户端仍可只传 `tx`。
+
+手台接受停止请求后应答 `{"ok":true,"tx":25}`，其中 `25` 为示例令牌。音频任务随后完成尾音并松键。若令牌已失去所有权，或所传 `boot_id` 与当前启动标识不同，手台应答 `ok:false`、`ended:true`、同一 `tx` 和错误说明。HTTP 409 表示此次请求未获得写锁。若请求冲突或应答丢失，保留本轮标识，以同一标识重试停止。
+
+`/api/live` 的 `ptt` 显示手台状态。客户端可用发话操作完成后发起的回读确认自然结束（`ptt` 为 `IDLE`）或设备已重启（`boot_id` 变化）。较早发出的轮询可能在操作应答后才返回。旧固件缺少 `boot_id` 时，客户端沿用旧版令牌和停止应答。
 
 带 `offset` 的 `/api/sdr_tx` 以样本为单位定位到同一 `sid/tx` 的音频。重发已接纳的前缀不会产生重复音频。`X-ORL-TX-Samples` 是该话段板端已连续接纳的总样本数。遇到断开的请求，客户端可按原偏移重发同一块。
 

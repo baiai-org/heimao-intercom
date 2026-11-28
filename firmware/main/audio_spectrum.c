@@ -74,7 +74,7 @@ static uint32_t now_ms(void)
 
 static bool leased(uint32_t now)
 {
-    const uint32_t until = atomic_load_explicit(&s_lease_until, memory_order_relaxed);
+    const uint32_t until = atomic_load_explicit(&s_lease_until, memory_order_acquire);
     return until && (int32_t)(until - now) > 0;
 }
 
@@ -259,17 +259,23 @@ void audio_spectrum_init(void)
 static bool start_locked(void)
 {
     if (s_state) { return true; }
-    s_state = heap_caps_calloc(1, sizeof(*s_state), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_taps = heap_caps_calloc(TAP_SLOT_COUNT, sizeof(*s_taps), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_state || !s_taps) { return false; }
-    s_state->boot = esp_random();
-    s_state->generation = 1;
+    spectrum_state_t *state = heap_caps_calloc(1, sizeof(*state), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!state) { return false; }
+    spectrum_tap_t *taps = heap_caps_calloc(TAP_SLOT_COUNT, sizeof(*taps), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!taps) {
+        heap_caps_free(state);
+        return false;
+    }
+    state->boot = esp_random();
+    state->generation = 1;
     atomic_store_explicit(&s_tap_head, 0, memory_order_relaxed);
     atomic_store_explicit(&s_tap_tail, 0, memory_order_relaxed);
     atomic_store_explicit(&s_overflow, 0, memory_order_relaxed);
     for (unsigned i = 0; i < TAP_SLOT_COUNT; ++i) {
-        atomic_init(&s_taps[i].ready, 0);
+        atomic_init(&taps[i].ready, 0);
     }
+    s_taps = taps;
+    s_state = state;
     return true;
 }
 
@@ -371,7 +377,8 @@ size_t audio_spectrum_read(uint32_t after, uint32_t generation, bool select, aud
     if (!leased(now) && atomic_load_explicit(&s_lease_until, memory_order_relaxed)) {
         ++s->renewals;
     }
-    atomic_store_explicit(&s_lease_until, now + LEASE_MS, memory_order_relaxed);
+    /* Publish the fully initialized capture queue to the lock-free producers. */
+    atomic_store_explicit(&s_lease_until, now + LEASE_MS, memory_order_release);
     if (select && path < SPECTRUM_PATH_COUNT) {
         s->selected = path;
         if (path_active(s, path, now)) { use_path(s, path); }

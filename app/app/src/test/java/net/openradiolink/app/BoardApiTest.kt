@@ -69,7 +69,7 @@ class BoardApiTest {
         val server=MockWebServer();server.start()
         val api=BoardApi(AccessPoint(address=server.url("/proxy/").toString()))
         try {
-            server.enqueue(MockResponse().setBody("""{"ok":false,"sid":10,"tx":2,"id":3,"ptt":false,"reason":"network_not_ready"}"""))
+            server.enqueue(MockResponse().setBody("""{"ok":false,"sid":10,"tx":1,"id":3,"ptt":false,"reason":"network_not_ready"}"""))
             val reply=api.sdrPtt(10,2,true,3)
             assertEquals("network_not_ready",reply.getString("reason"))
             assertEquals("/proxy/api/sdr_ptt?sid=10&tx=2&on=1&id=3",server.takeRequest().path)
