@@ -121,7 +121,7 @@ private fun EqualizerSheet(manager:DeviceManager,p:DeviceProfile,s:SessionView) 
                 Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
                     Text(EqPresets.label(values[i]),style=MaterialTheme.typography.labelMedium,
                         color=if(values[i]==0)secondary else MaterialTheme.colorScheme.primary)
-                    VerticalFader(values[i],enabled){values[i]=it}
+                    VerticalFader(values[i],enabled,direction){values[i]=it}
                     Text(band.freq,style=MaterialTheme.typography.labelSmall,color=secondary,maxLines=1)
                     Text(band.name,style=MaterialTheme.typography.labelSmall,color=secondary,maxLines=1)
                 }
@@ -218,7 +218,7 @@ private fun EqCurve(values:List<Int>,modifier:Modifier) {
 }
 
 @Composable
-private fun VerticalFader(value:Int,enabled:Boolean,changed:(Int)->Unit) {
+private fun VerticalFader(value:Int,enabled:Boolean,direction:String,changed:(Int)->Unit) {
     val dark=LocalRadioDark.current
     val reduced=LocalReducedMotion.current
     val haptics=rememberHaptics()
@@ -226,8 +226,8 @@ private fun VerticalFader(value:Int,enabled:Boolean,changed:(Int)->Unit) {
     val track=if(dark)Color.White.copy(alpha=.14f) else Color(0xFF0F172A).copy(alpha=.12f)
     val zeroTick=MaterialTheme.colorScheme.outline
     var height by remember{mutableFloatStateOf(0f)}
-    var dragging by remember{mutableStateOf(false)}
-    var lastVal by remember{mutableIntStateOf(value)}
+    var dragging by remember(direction){mutableStateOf(false)}
+    var lastVal by remember(direction){mutableIntStateOf(value)}
     fun valueAt(y:Float):Int {
         if(height<=0f)return value
         val ratio=(y/height).coerceIn(0f,1f)
@@ -257,11 +257,11 @@ private fun VerticalFader(value:Int,enabled:Boolean,changed:(Int)->Unit) {
     )
     Box(Modifier.height(148.dp).width(42.dp)
         .onSizeChanged{height=it.height.toFloat()}
-        .pointerInput(enabled,height){
+        .pointerInput(enabled,height,direction){
             if(!enabled)return@pointerInput
             detectTapGestures{offset->emit(valueAt(offset.y))}
         }
-        .pointerInput(enabled,height){
+        .pointerInput(enabled,height,direction){
             if(!enabled)return@pointerInput
             detectDragGestures(
                 onDragStart={offset->dragging=true;emit(valueAt(offset.y))},

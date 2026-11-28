@@ -1196,6 +1196,7 @@ static void monitor_task(void *arg)
     unsigned win_blocks = 0;
     int decim = 0;
     bool diagnostic_previous = false;
+    bool echo_amp_restore_pending = false;
     speaker_denoise_t denoise = {0};
     _Static_assert(OUT_MAX <= RF_DENOISE_MAX_BLOCK, "RF capture exceeds DAC denoise queue");
 
@@ -1367,8 +1368,10 @@ static void monitor_task(void *arg)
                                    (unsigned)netcom_mode(), (uint32_t)s_sq_gpio, 0);
                     if (!want) { sa818_cfg_arm_refresh(); }   /* an over just ended */
                     if (want) {
-                        board_amp_enable(true);
-                        s_amp_settle = AMP_SETTLE_SAMPLES;
+                        if (!echo_amp_restore_pending && !bridge_echo_settling()) {
+                            board_amp_enable(true);
+                            s_amp_settle = AMP_SETTLE_SAMPLES;
+                        }
                     } else {
                         speaker_denoise_cos_closed(&denoise);
                     }
@@ -1408,8 +1411,10 @@ static void monitor_task(void *arg)
                  */
                 s_mod_sq_off_run = 0;
                 s_sq_quiet_ms = 0;
-                board_amp_enable(true);
-                s_amp_settle = AMP_SETTLE_SAMPLES;   /* hide the enable pop */
+                if (!echo_amp_restore_pending && !bridge_echo_settling()) {
+                    board_amp_enable(true);
+                    s_amp_settle = AMP_SETTLE_SAMPLES;   /* hide the enable pop */
+                }
                 ESP_LOGI(TAG, "module squelch OPEN -- amplifier on");
             } else if (s_mod_sq_open && s_mod_sq_off_run >= MOD_SQ_OFF_BLOCKS) {
                 s_mod_sq_open = false;
@@ -1523,7 +1528,7 @@ static void monitor_task(void *arg)
                      * the radio bias, not the previewed tone, so it is the
                      * correct resting state here.
                      */
-                    board_amp_enable(s_mod_sq_open);
+                    board_amp_enable(s_mod_sq_open && !echo_amp_restore_pending && !bridge_echo_settling());
                 }
                 /*
                  * Analog bridge (net -> RF): while this task owns the DAC the
@@ -1585,7 +1590,12 @@ static void monitor_task(void *arg)
                     memset(out, 0, (size_t)m * sizeof(int16_t));
                 } else if (s_bridge_inj_amp) {
                     s_bridge_inj_amp = false;
-                    board_amp_enable(s_mod_sq_open && !bridge_echo_settling());
+                    if (bridge_echo_settling()) {
+                        echo_amp_restore_pending = true;
+                        board_amp_enable(false);
+                    } else if (!echo_amp_restore_pending) {
+                        board_amp_enable(s_mod_sq_open);
+                    }
                     sa818_cfg_arm_refresh();   /* the network over just ended */
                 }
             }
@@ -1632,6 +1642,21 @@ static void monitor_task(void *arg)
                 --s_rx_fade_left;
             }
 
+            const bool echo_keyed = ptt_echo_keyed();
+            const bool echo_settle = bridge_echo_settling();
+            const uint8_t rx_blocked = rx_guard_blocked_at(block_start) |
+                (echo_settle ? (RX_GUARD_OUT_NET | RX_GUARD_OUT_SPK) : 0u);
+            const bool rf_audio = !previewing && !sdr_tailing && !injected &&
+                                  !s_bridge_inj_amp && !ptt_bridge_keyed() && !echo_keyed;
+            /* COS may already be open when echo releases, so the squelch
+             * gate may see no new edge after the speaker guard expires. */
+            if (echo_amp_restore_pending && rf_audio && !(rx_blocked & RX_GUARD_OUT_SPK) &&
+                !s_amp_noise_test && ptt_owner() == PTT_OWNER_NONE) {
+                echo_amp_restore_pending = false;
+                board_amp_enable(s_mod_sq_open);
+                if (s_mod_sq_open) { s_amp_settle = AMP_SETTLE_SAMPLES; }
+            }
+
             const bool speaker_settling = s_amp_settle > 0;
             if (speaker_settling) {
                 s_amp_settle -= m;
@@ -1670,12 +1695,6 @@ static void monitor_task(void *arg)
             /* Fixed-time RX inhibition affects only RF-origin blocks. Network
              * playout, local previews and the transmitter's own tail continue.
              * Keep raw COS/meters intact for diagnosis. Do not buffer mute data. */
-            const bool echo_keyed = ptt_echo_keyed();
-            const bool echo_settle = bridge_echo_settling();
-            const uint8_t rx_blocked = rx_guard_blocked_at(block_start) |
-                (echo_settle ? (RX_GUARD_OUT_NET | RX_GUARD_OUT_SPK) : 0u);
-            const bool rf_audio = !previewing && !sdr_tailing && !injected &&
-                                  !s_bridge_inj_amp && !ptt_bridge_keyed() && !echo_keyed;
             if (rf_audio && s_mod_sq_open && !echo_settle && bridge_echo_waiting()) {
                 bridge_echo_cancel();
             }

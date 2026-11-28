@@ -235,6 +235,48 @@ async function assertEqSlotLayout(page, columns, filled) {
   });
   await page.goto('http://heimao.test/');
   await page.waitForFunction(()=>window._st&&document.querySelector('#rxGuard1 [data-rg="form"]').hidden===false);
+  if(process.env.PANEL_TEST_FOCUS==='layout-clock'){
+   const toggle=page.locator('#panelLayoutToggle');
+   const clock=page.locator('#panelClock');
+   const zone=page.locator('#panelClockZone');
+   const readClock=async ()=>{
+    assert(await clock.isVisible());
+    assert(await zone.isVisible());
+    assert(await clock.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   };
+   const switchLayout=async layout=>{
+    await toggle.click();
+    await page.waitForFunction(expected=>document.body.dataset.panelLayout===expected,layout);
+   };
+   for(const width of [320,390,1280]){
+    await page.setViewportSize({width,height:844});
+    await readClock();
+    assert(await clock.locator('xpath=ancestor::*[@data-page-view="talk"]').count());
+    if(width<760)assert((await toggle.boundingBox()).height>=48);
+    await switchLayout('detail');
+    await readClock();
+    if(width<760)assert((await toggle.boundingBox()).height>=48);
+    await switchLayout('simple');
+    await readClock();
+   }
+   await zone.selectOption('345');
+   await page.locator('[data-page=network]').click();
+   await clock.waitFor({state:'hidden'});
+   await page.locator('[data-page=talk]').click();
+   await readClock();
+   assert.equal(await zone.inputValue(),'345');
+   await switchLayout('detail');
+   assert.equal(await zone.inputValue(),'345');
+   await switchLayout('simple');
+   await page.reload();
+   await page.waitForFunction(()=>window._st && document.body.dataset.panelLayout==='simple');
+   await readClock();
+   assert.equal(await zone.inputValue(),'345');
+   assert.deepEqual(errors,[]);
+   console.log('PASS: 320/390/1280 px layouts, mobile touch target, compact clock and timezone across navigation, layout changes and reload');
+   return;
+  }
   const handset=page.locator('#txBtn');
   await handset.click();
   await page.waitForFunction(()=>document.getElementById('txBtn').textContent.includes('停止'));

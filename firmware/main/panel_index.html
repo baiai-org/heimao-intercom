@@ -1575,6 +1575,7 @@ body[data-panel-layout="simple"] .panel-page .vfo-summary-bar{display:none}
 body[data-panel-layout="detail"] .panel-nav { display: none; }
 @media(max-width:760px){
   .telemetry-strip { flex-wrap: wrap; overflow: visible; }
+  #panelLayoutToggle { min-height: 48px; height: 48px; }
   .panel-messages { padding: 0 12px; }
 }
 
@@ -6617,7 +6618,7 @@ refresh();
   function subnav(page,items){const tabs=document.createElement('div');tabs.className='panel-subnav';pages[page].children[0].after(tabs);items.forEach(([title,el],i)=>{const b=document.createElement('button');b.textContent=title;b.classList.toggle('on',i===0);tabs.append(b);el.hidden=i!==0;b.onclick=()=>{for(const [,node] of items)node.hidden=node!==el;for(const button of tabs.children)button.classList.toggle('on',button===b);};});}
   subnav('radio',[['射频参数',rf],['预设信道',ch]]);subnav('audio',[['调音台 EQ',eq],['增益',audio],['尾音',tail]]);
   // Empty legacy wrappers are hidden only after all existing nodes have been moved.
-  old.forEach(el=>el.hidden=true);
+  old.forEach(el=>{if(el!==clk)el.hidden=true;});
   document.querySelector('.mobile-ptt')?.setAttribute('hidden','');
   document.getElementById('txBtnMob').parentElement.hidden=true;
   const messages=document.createElement('div');messages.className='panel-messages';main.before(messages);
