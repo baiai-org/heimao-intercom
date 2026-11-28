@@ -7,10 +7,15 @@ const vm = require('vm');
 const htmlPath = path.join(__dirname, '..', 'firmware', 'main', 'panel_index.html');
 const html = fs.readFileSync(htmlPath, 'utf8');
 
-// 1. Verify CSS: light mode rainbow spotlight & crisp peak bead
+// 1. Verify CSS: light mode optical glass bevel rim + soft surface sheen (no rainbow conic) & crisp peak bead
 assert.ok(
-  /html\[data-theme="light"\]\s+\.card::after[\s\S]*?conic-gradient\([\s\S]*?mask-image:\s*radial-gradient\(320px circle at var\(--mx/m.test(html),
-  'Light mode rainbow conic spotlight with radial mask must exist'
+  /html\[data-theme="light"\]\s+\.card::before[\s\S]*?mask-composite:\s*exclude;/m.test(html),
+  'Light mode optical glass 1.5px bevel rim spotlight (::before with mask-composite: exclude) must exist'
+);
+assert.ok(
+  /html\[data-theme="light"\]\s+\.card::after[\s\S]*?radial-gradient\(/m.test(html) &&
+    !/html\[data-theme="light"\]\s+\.card::after[\s\S]*?conic-gradient\(/m.test(html),
+  'Light mode surface sheen (::after) must use soft radial-gradient without rainbow conic-gradient'
 );
 assert.ok(
   /\.seg-meter b\.peak\s*\{[\s\S]*?transition:\s*none;/m.test(html),

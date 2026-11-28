@@ -1882,29 +1882,47 @@ html[data-theme="dark"] .topbar.is-scrolled {
   pointer-events: none;
   opacity: 0;
   background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 0%), var(--spot-color), transparent 72%);
-  transition: opacity 0.28s var(--ease-spring);
+  transition: opacity 0.36s var(--ease-spring);
+}
+html[data-theme="light"] .card::before,
+html[data-theme="light"] .lcd-cockpit::before,
+html[data-theme="light"] .dispatch-cockpit::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  background:
+    radial-gradient(110px circle at calc(var(--mx, 50%) - 14px) calc(var(--my, 0%) - 12px), rgba(255, 255, 255, 0.98) 0%, rgba(255, 232, 214, 0.36) 46%, transparent 76%),
+    radial-gradient(230px circle at var(--mx, 50%) var(--my, 0%), rgba(71, 85, 105, 0.54) 0%, rgba(59, 130, 246, 0.40) 30%, rgba(139, 92, 246, 0.22) 56%, transparent 80%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  transition: opacity 0.38s var(--ease-spring);
 }
 html[data-theme="light"] .card::after,
 html[data-theme="light"] .lcd-cockpit::after,
 html[data-theme="light"] .dispatch-cockpit::after {
-  background: conic-gradient(
-    from 210deg at var(--mx, 50%) var(--my, 0%),
-    rgba(255, 90, 60, 0.24) 0deg,
-    rgba(255, 179, 44, 0.22) 55deg,
-    rgba(46, 204, 113, 0.20) 115deg,
-    rgba(0, 188, 212, 0.22) 175deg,
-    rgba(79, 134, 255, 0.23) 235deg,
-    rgba(168, 85, 247, 0.22) 295deg,
-    rgba(255, 90, 60, 0.24) 360deg
-  );
-  -webkit-mask-image: radial-gradient(320px circle at var(--mx, 50%) var(--my, 0%), #000 0%, rgba(0, 0, 0, 0.55) 38%, transparent 72%);
-  mask-image: radial-gradient(320px circle at var(--mx, 50%) var(--my, 0%), #000 0%, rgba(0, 0, 0, 0.55) 38%, transparent 72%);
+  background:
+    radial-gradient(170px circle at var(--mx, 50%) var(--my, 0%), rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0.08) 44%, transparent 74%),
+    radial-gradient(290px circle at var(--mx, 50%) var(--my, 0%), rgba(100, 130, 175, 0.068) 0%, rgba(125, 155, 205, 0.032) 42%, transparent 72%);
 }
 @media (hover: hover) and (pointer: fine) {
+  html[data-theme="light"] .card:hover::before,
+  html[data-theme="light"] .lcd-cockpit:hover::before,
+  html[data-theme="light"] .dispatch-cockpit:hover::before {
+    opacity: 1;
+    transition: opacity 0.20s var(--ease-spring);
+  }
   .card:hover::after,
   .lcd-cockpit:hover::after,
   .dispatch-cockpit:hover::after {
     opacity: 1;
+    transition: opacity 0.20s var(--ease-spring);
   }
 }
 /* Never apply backdrop-filter inside 3D spectrum plot canvas */
@@ -2247,6 +2265,9 @@ html[data-motion="reduced"] #audioSpectrum {
   backdrop-filter: none;
   background: var(--bg-1);
 }
+html[data-motion="reduced"] .card::before,
+html[data-motion="reduced"] .lcd-cockpit::before,
+html[data-motion="reduced"] .dispatch-cockpit::before,
 html[data-motion="reduced"] .card::after,
 html[data-motion="reduced"] .lcd-cockpit::after,
 html[data-motion="reduced"] .dispatch-cockpit::after {
