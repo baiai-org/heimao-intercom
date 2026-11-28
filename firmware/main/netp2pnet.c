@@ -266,10 +266,36 @@ static void psk_get(uint8_t out[NETCOM_PSK_LEN])
     }
 }
 
+typedef struct {
+    bool valid;
+    uint16_t room;
+    uint8_t key[NETCOM_PSK_LEN];
+    uint8_t mac[6];
+    uint8_t check[NP_CHECK_LEN];
+} psk_cache_entry_t;
+
+enum { PSK_CACHE_SLOTS = 8 };
+static portMUX_TYPE s_psk_cache_mux = portMUX_INITIALIZER_UNLOCKED;
+static psk_cache_entry_t s_psk_cache[PSK_CACHE_SLOTS];
+static unsigned s_psk_cache_next;
+
 static void psk_compute(uint16_t room, const uint8_t mac[6], uint8_t out[NP_CHECK_LEN])
 {
     uint8_t key[NETCOM_PSK_LEN];
     psk_get(key);
+    portENTER_CRITICAL(&s_psk_cache_mux);
+    for (unsigned i = 0; i < PSK_CACHE_SLOTS; ++i) {
+        const psk_cache_entry_t *e = &s_psk_cache[i];
+        if (e->valid && e->room == room &&
+            memcmp(e->mac, mac, 6) == 0 &&
+            memcmp(e->key, key, NETCOM_PSK_LEN) == 0) {
+            memcpy(out, e->check, NP_CHECK_LEN);
+            portEXIT_CRITICAL(&s_psk_cache_mux);
+            return;
+        }
+    }
+    portEXIT_CRITICAL(&s_psk_cache_mux);
+
     uint8_t msg[2 + 6 + sizeof(s_psk_salt) - 1];
     msg[0] = (room >> 8) & 0xFF;
     msg[1] = room & 0xFF;
@@ -279,6 +305,15 @@ static void psk_compute(uint16_t room, const uint8_t mac[6], uint8_t out[NP_CHEC
     (void)mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
                           key, NETCOM_PSK_LEN, msg, sizeof(msg), full);
     memcpy(out, full, NP_CHECK_LEN);
+
+    portENTER_CRITICAL(&s_psk_cache_mux);
+    psk_cache_entry_t *slot = &s_psk_cache[s_psk_cache_next++ % PSK_CACHE_SLOTS];
+    slot->valid = true;
+    slot->room = room;
+    memcpy(slot->key, key, NETCOM_PSK_LEN);
+    memcpy(slot->mac, mac, 6);
+    memcpy(slot->check, full, NP_CHECK_LEN);
+    portEXIT_CRITICAL(&s_psk_cache_mux);
 }
 
 /* ----------------------------------------------------------------- sockets */
@@ -787,11 +822,10 @@ static void peer_addr_text(const rt_peer_t *p, char *buf, size_t n)
     }
 }
 
-/* Send `len` bytes to a peer on the socket that matches its family. */
-static int peer_send_raw(const rt_peer_t *p, const uint8_t *pkt, int len)
+static bool peer_resolve_send_addr(const rt_peer_t *p, np_addr_t *out)
 {
     if (!peer_addr_set(p)) {
-        return -1;
+        return false;
     }
     /*
      * A port-rewriting NAT gives every flow its own external port: the address
@@ -804,38 +838,32 @@ static int peer_send_raw(const rt_peer_t *p, const uint8_t *pkt, int len)
     const bool use_rx = (p->rx_src_ms > 0 && now_ms() - p->rx_src_ms < 45000 &&
                          np_addr_set(&p->rx_src));
     if (use_rx) {
-        if (p->rx_src.fam == 6) {
-            if (s_sock6 < 0) {
-                return -1;
-            }
-            struct sockaddr_in6 dst;
-            memset(&dst, 0, sizeof(dst));
-            dst.sin6_family = AF_INET6;
-            memcpy(&dst.sin6_addr, p->rx_src.ip6, sizeof(dst.sin6_addr));
-            dst.sin6_port = htons(p->rx_src.port);
-            return lwip_sendto(s_sock6, pkt, len, 0,
-                               (struct sockaddr *)&dst, sizeof(dst));
-        }
-        if (s_sock_main < 0) {
-            return -1;
-        }
-        struct sockaddr_in dst;
-        memset(&dst, 0, sizeof(dst));
-        dst.sin_family = AF_INET;
-        dst.sin_addr.s_addr = p->rx_src.ip;
-        dst.sin_port = htons(p->rx_src.port);
-        return lwip_sendto(s_sock_main, pkt, len, 0,
-                           (struct sockaddr *)&dst, sizeof(dst));
+        *out = p->rx_src;
+        return true;
     }
+    memset(out, 0, sizeof(*out));
+    out->fam = p->fam;
+    out->port = p->port;
     if (p->fam == 6) {
+        memcpy(out->ip6, p->ip6, sizeof(out->ip6));
+    } else {
+        out->ip = p->ip;
+    }
+    return true;
+}
+
+/* Lock-free send helper: sockets outlive np_tx_task until netp2pnet_stop(). */
+static int np_send_addr(const np_addr_t *a, const uint8_t *pkt, int len)
+{
+    if (a->fam == 6) {
         if (s_sock6 < 0) {
             return -1;
         }
         struct sockaddr_in6 dst;
         memset(&dst, 0, sizeof(dst));
         dst.sin6_family = AF_INET6;
-        memcpy(&dst.sin6_addr, p->ip6, sizeof(dst.sin6_addr));
-        dst.sin6_port = htons(p->port);
+        memcpy(&dst.sin6_addr, a->ip6, sizeof(dst.sin6_addr));
+        dst.sin6_port = htons(a->port);
         return lwip_sendto(s_sock6, pkt, len, 0,
                            (struct sockaddr *)&dst, sizeof(dst));
     }
@@ -845,10 +873,20 @@ static int peer_send_raw(const rt_peer_t *p, const uint8_t *pkt, int len)
     struct sockaddr_in dst;
     memset(&dst, 0, sizeof(dst));
     dst.sin_family = AF_INET;
-    dst.sin_addr.s_addr = p->ip;
-    dst.sin_port = htons(p->port);
+    dst.sin_addr.s_addr = a->ip;
+    dst.sin_port = htons(a->port);
     return lwip_sendto(s_sock_main, pkt, len, 0,
                        (struct sockaddr *)&dst, sizeof(dst));
+}
+
+/* Send `len` bytes to a peer on the socket that matches its family. */
+static int peer_send_raw(const rt_peer_t *p, const uint8_t *pkt, int len)
+{
+    np_addr_t dst;
+    if (!peer_resolve_send_addr(p, &dst)) {
+        return -1;
+    }
+    return np_send_addr(&dst, pkt, len);
 }
 
 /* -------------------------------------------------------------- peer lookup */
@@ -1748,6 +1786,7 @@ static void engine_task(void *arg)
      * frame (488 B) and silently truncated every 720 B frame at 12 kHz,
      * which showed up as "control frames arrive, audio never does". */
     uint8_t buf[NP_AUDIO_LEN];
+    int64_t last_tick_ms = 0;
     while (s_started) {
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -1768,39 +1807,47 @@ static void engine_task(void *arg)
             for (int sd = 0; sd <= maxfd && n > 0; ++sd) {
                 if (sd != s_sock_main && sd != s_sock_probe && sd != s_sock6) { continue; }
                 if (!FD_ISSET(sd, &rfds)) { continue; }
-                struct sockaddr_storage ss;
-                memset(&ss, 0, sizeof(ss));
-                socklen_t slen = sizeof(ss);
-                int r = lwip_recvfrom(sd, buf, sizeof(buf), 0,
-                                      (struct sockaddr *)&ss, &slen);
-                if (r <= 0) { n--; continue; }
-                np_addr_t src;
-                memset(&src, 0, sizeof(src));
-                if (ss.ss_family == AF_INET6) {
-                    const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&ss;
-                    src.fam = 6;
-                    memcpy(src.ip6, &s6->sin6_addr, sizeof(src.ip6));
-                    src.port = ntohs(s6->sin6_port);
-                } else if (ss.ss_family == AF_INET) {
-                    const struct sockaddr_in *s4 = (const struct sockaddr_in *)&ss;
-                    src.fam = 4;
-                    src.ip = s4->sin_addr.s_addr;
-                    src.port = ntohs(s4->sin_port);
-                } else {
-                    n--;
-                    continue;
-                }
-                if (stun_is_message(buf, r)) {
-                    (void)stun_response(buf, r);
-                } else {
-                    peer_lock();
-                    handle_frame(buf, r, &src);
-                    peer_unlock();
-                }
                 n--;
+                /* Drain up to 16 burst-arrived datagrams per socket wakeup so
+                 * clustered WAN UDP frames reach jbuf without extra select/timer loops. */
+                for (int burst = 0; burst < 16 && s_started; ++burst) {
+                    struct sockaddr_storage ss;
+                    memset(&ss, 0, sizeof(ss));
+                    socklen_t slen = sizeof(ss);
+                    const int flags = (burst == 0) ? 0 : MSG_DONTWAIT;
+                    int r = lwip_recvfrom(sd, buf, sizeof(buf), flags,
+                                          (struct sockaddr *)&ss, &slen);
+                    if (r <= 0) { break; }
+                    np_addr_t src;
+                    memset(&src, 0, sizeof(src));
+                    if (ss.ss_family == AF_INET6) {
+                        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&ss;
+                        src.fam = 6;
+                        memcpy(src.ip6, &s6->sin6_addr, sizeof(src.ip6));
+                        src.port = ntohs(s6->sin6_port);
+                    } else if (ss.ss_family == AF_INET) {
+                        const struct sockaddr_in *s4 = (const struct sockaddr_in *)&ss;
+                        src.fam = 4;
+                        src.ip = s4->sin_addr.s_addr;
+                        src.port = ntohs(s4->sin_port);
+                    } else {
+                        continue;
+                    }
+                    if (stun_is_message(buf, r)) {
+                        (void)stun_response(buf, r);
+                    } else {
+                        peer_lock();
+                        handle_frame(buf, r, &src);
+                        peer_unlock();
+                    }
+                }
             }
         }
-        peer_lock(); engine_tick_timers(); peer_unlock();
+        const int64_t now = now_ms();
+        if (now - last_tick_ms >= 50) {
+            last_tick_ms = now;
+            peer_lock(); engine_tick_timers(); peer_unlock();
+        }
     }
     s_eng_task = NULL;
     vTaskDeleteWithCaps(NULL);
@@ -2029,17 +2076,23 @@ static void stun_task(void *arg)
 
 /* ----------------------------------------------------------- playback (DAC) */
 
-/* Advance one peer's playback head and return its next block (or NULL).
- * Re-anchors on loss; keeps the stream "alive" while the buffer has audio. */
-static bool peer_jbuf_next(rt_peer_t *p, int16_t *out, int *peak_out)
+/* Exclusive to netp2pnet_play_task so Opus decoding runs outside peer_lock(). */
+static opus_link_dec_t *s_play_dec;
+static uint8_t          s_play_dec_mac[6];
+static uint16_t         s_play_dec_epoch;
+static uint16_t         s_play_dec_first_seq;
+static bool             s_play_dec_valid;
+
+/* Advance one peer's playback head under peer_lock() and copy out the encoded
+ * Opus packet (or request PLC) without running Opus decode while holding the lock. */
+static bool peer_jbuf_pop_locked(rt_peer_t *p, uint8_t opus_out[NP_AUDIO_OPUS], bool *has_pkt)
 {
-    *peak_out = 0;
+    *has_pkt = false;
     const int64_t now = now_ms();
     if (p->have_latest && now - p->last_rx_ms > STREAM_IDLE_MS &&
         p->head_valid && (int16_t)(p->head - p->latest) > 0) {
         p->head_valid = false; p->have_latest = false; p->have_first = false;
         memset(p->jbuf_valid, 0, JBUF_SLOTS * sizeof(bool));
-        opus_link_dec_free(p->opus_dec); p->opus_dec = NULL;
     }
     if (!p->have_latest) { return false; }
     if (!p->head_valid) {
@@ -2053,21 +2106,14 @@ static bool peer_jbuf_next(rt_peer_t *p, int16_t *out, int *peak_out)
     }
     if ((int16_t)(p->head - p->latest) > 0) return false;
     const uint16_t slot = p->head % JBUF_SLOTS;
-    int decoded = -1;
     if (p->jbuf_valid[slot] && p->jbuf_seq[slot] == p->head) {
-        if (!p->opus_dec) p->opus_dec = opus_link_dec_new();
-        if (p->opus_dec) decoded = opus_link_decode(p->opus_dec, p->jbuf[slot], NP_AUDIO_OPUS, out);
+        memcpy(opus_out, p->jbuf[slot], NP_AUDIO_OPUS);
         p->jbuf_valid[slot] = false;
-    } else if (p->opus_dec) {
-        decoded = opus_link_decode(p->opus_dec, NULL, 0, out);
-        if (decoded > 0) p->rx_plc++;
+        *has_pkt = true;
+    } else {
+        p->rx_plc++;
     }
     p->head++;
-    if (decoded <= 0) return false;
-    for (int i = 0; i < NP_PKT_SAMPLES; ++i) {
-        const int a = out[i] < 0 ? -out[i] : out[i];
-        if (a > *peak_out) *peak_out = a;
-    }
     return true;
 }
 
@@ -2159,16 +2205,20 @@ static void bridge_key_update(bool played, bool denoise_pending)
     voice_bridge_network_keyed(ptt_owned(PTT_OWNER_NETWORK, 1) && ptt_bridge_keyed());
 }
 
-/* Sample the accepted sender and jitter-buffer state under the same lock
- * as the PCM pull. A prefill miss is still part of the current over. */
+/* Sample the accepted sender and jitter-buffer state under peer_lock(), then
+ * run Opus decode outside peer_lock() so HTTPS/TX/RX never stall on decoding. */
 static bool network_audio_read(bool pull, int16_t *block, net_audio_source_t *out,
                                const net_audio_denoise_t *denoise, bool refill)
 {
-    int peak = 0;
     *out = (net_audio_source_t){0};
+    uint8_t opus_pkt[NP_AUDIO_OPUS];
+    uint8_t src_mac[6] = {0};
+    uint16_t src_epoch = 0, src_first_seq = 0;
+    bool popped = false;
+    bool has_pkt = false;
+    bool have = false;
     peer_lock();
     rt_peer_t *source = select_active_peer();
-    bool have = false;
     if (source) {
         *out = net_audio_source(source->mac, source->order.epoch, source->order.first_seq, false);
         if (net_audio_source_changed(denoise, *out)) {
@@ -2187,10 +2237,16 @@ static bool network_audio_read(bool pull, int16_t *block, net_audio_source_t *ou
                 (int16_t)(source->latest - source->head) >= PLAY_LAG - 2 &&
                 net_rx_jitter_buffered(source->jbuf_valid, source->jbuf_seq, JBUF_SLOTS, source->head, PLAY_LAG - 1);
         }
-        have = pull && !net_audio_denoise_defer(denoise, *out) && peer_jbuf_next(source, block, &peak);
+        if (pull && !net_audio_denoise_defer(denoise, *out) &&
+            peer_jbuf_pop_locked(source, opus_pkt, &has_pkt)) {
+            popped = true;
+            memcpy(src_mac, source->mac, 6);
+            src_epoch = source->order.epoch;
+            src_first_seq = source->order.first_seq;
+        }
         out->feeding = net_rx_order_keyed(&source->order, now_ms(), NP_RX_PTT_TIMEOUT_MS) ||
             (source->have_latest && (!source->head_valid || (int16_t)(source->head - source->latest) <= 0));
-        if (!refill && pull && !have && !out->feeding && !denoise->pending && !bridge_active() &&
+        if (!refill && pull && !popped && !out->feeding && !denoise->pending && !bridge_active() &&
             source->order.hub_cutoff && !source->order.tail_seen && source->hub_rx_tail_pos != SIZE_MAX) {
             const size_t n = tail_fetch(tail_id_for_mode(NETCOM_MODE_NETP2P), source->hub_rx_tail_pos,
                                         block, NP_PKT_SAMPLES);
@@ -2205,6 +2261,28 @@ static bool network_audio_read(bool pull, int16_t *block, net_audio_source_t *ou
         }
     }
     peer_unlock();
+    if (popped) {
+        const bool same_stream = s_play_dec_valid &&
+            memcmp(s_play_dec_mac, src_mac, 6) == 0 &&
+            s_play_dec_epoch == src_epoch &&
+            s_play_dec_first_seq == src_first_seq;
+        if (!same_stream) {
+            opus_link_dec_free(s_play_dec);
+            s_play_dec = NULL;
+            memcpy(s_play_dec_mac, src_mac, 6);
+            s_play_dec_epoch = src_epoch;
+            s_play_dec_first_seq = src_first_seq;
+            s_play_dec_valid = true;
+        }
+        int decoded = -1;
+        if (has_pkt) {
+            if (!s_play_dec) { s_play_dec = opus_link_dec_new(); }
+            if (s_play_dec) { decoded = opus_link_decode(s_play_dec, opus_pkt, NP_AUDIO_OPUS, block); }
+        } else if (s_play_dec) {
+            decoded = opus_link_decode(s_play_dec, NULL, 0, block);
+        }
+        have = decoded > 0;
+    }
     return have;
 }
 
@@ -2288,6 +2366,9 @@ static void netp2pnet_play_task(void *arg)
         }
     }
     net_audio_denoise_reset(&denoise);
+    opus_link_dec_free(s_play_dec);
+    s_play_dec = NULL;
+    s_play_dec_valid = false;
     s_rf_close = (net_rf_close_t){0};
     s_rf_speech_us = 0;
     voice_net_tail_stop();
@@ -2340,27 +2421,72 @@ static bool send_audio_to_all(const int16_t *pcm, bool ptt, bool tail, int64_t e
         atomic_fetch_add(&s_tx_audio.encode_errors, 1);
         return false;
     }
+
+    /* Build the single shared UDP audio frame and snapshot target addresses
+     * under peer_lock(), then run all lwip_sendto() calls outside peer_lock()
+     * so socket writes never stall engine_task, play_task, or /api/status. */
+    struct {
+        np_addr_t dst;
+        int idx;
+    } targets[SLOT_MAX];
+    int n_targets = 0;
+    uint16_t seq = 0;
+    bool hub_on = false;
+    peer_lock();
+    seq = s_tx_seq++;
+    s_last_tx_ms = now_ms();
+    hub_on = s_hub_on;
+    for (int i = 0; i < SLOT_MAX; ++i) {
+        const rt_peer_t *p = &s_peer[i];
+        if (!p->in_use || p->selftest) { continue; }
+        if (peer_resolve_send_addr(p, &targets[n_targets].dst)) {
+            targets[n_targets].idx = i;
+            ++n_targets;
+        }
+    }
+    peer_unlock();
+
+    uint8_t pkt[NP_AUDIO_LEN];
+    np_header_t *h = (np_header_t *)pkt;
+    h->magic = NP_MAGIC;
+    h->room = netcom_room();
+    h->seq = seq;
+    memcpy(h->mac, s_my_mac, 6);
+    h->flags = (uint8_t)((ptt ? 1 : 0) | NP_FLAG_ROLE | (hub_on ? NP_FLAG_HUB : 0) |
+                         NET_RX_FLAG_EPOCH | (tail ? NET_RX_FLAG_TAIL : 0));
+    h->type = F_AUDIO;
+    psk_compute(h->room, s_my_mac, &pkt[NP_HDR_LEN]);
+    uint8_t *pl = &pkt[NP_CTR_BASE];
+    put_be16(pl, s_tx_epoch);
+    memcpy(pl + 2, s_enc_buf, NP_AUDIO_OPUS);
+
     bool sent = false;
     bool failed = false;
     bool expired = false;
-    peer_lock();
-    s_tx_tail_frame = tail;
-    const uint16_t seq = s_tx_seq++;
-    s_last_tx_ms = now_ms();
-    for (int i = 0; i < SLOT_MAX; ++i) {
+    bool ok_mask[SLOT_MAX] = {0};
+    for (int k = 0; k < n_targets; ++k) {
         if (expires_us && esp_timer_get_time() >= expires_us) { expired = true; break; }
-        rt_peer_t *p = &s_peer[i];
-        if (!p->in_use || p->selftest || !peer_addr_set(p)) { continue; }
-        if (!frame_send_to(p, F_AUDIO, seq, ptt, s_enc_buf)) {
+        const int rc = np_send_addr(&targets[k].dst, pkt, NP_AUDIO_LEN);
+        s_last_send_rc = rc;
+        if (rc < 0) {
             s_tx_errs++;
             failed = true;
         } else {
             s_tx_msgs++;
             sent = true;
+            ok_mask[targets[k].idx] = true;
+            if (rc == NP_AUDIO_LEN && ptt) {
+                radio_led_note_net_tx(NETCOM_MODE_NETP2P);
+            }
         }
     }
-    s_tx_tail_frame = false;
-    peer_unlock();
+    if (sent) {
+        peer_lock();
+        for (int i = 0; i < SLOT_MAX; ++i) {
+            if (ok_mask[i] && s_peer[i].in_use) { s_peer[i].tx_msgs++; }
+        }
+        peer_unlock();
+    }
     if (expired) { atomic_fetch_add(&s_tx_audio.expired_frames, 1); }
     if (failed || (!sent && !expired)) { atomic_fetch_add(&s_tx_audio.send_errors, 1); }
     return sent && !failed && !expired;
@@ -2374,7 +2500,7 @@ typedef struct {
     int64_t end_ms;             /* diagnostic only; 0 for ordinary audio */
 } np_tx_item_t;
 
-#define NP_TXQ_DEPTH (24u + NET_TX_PCM_CLOSE_SLOTS)
+#define NP_TXQ_DEPTH (96u + NET_TX_PCM_CLOSE_SLOTS)
 static QueueHandle_t s_txq_pcm;
 static TaskHandle_t  s_tx_task;
 static bool s_tx_acc_tail;
@@ -2590,7 +2716,9 @@ static esp_err_t netp2pnet_start(const netcom_cfg_t *cfg)
     }
     s_tx_stop = false;
     if (!s_tx_task) {
-        if (xTaskCreatePinnedToCoreWithCaps(np_tx_task, "np_tx", 16384, NULL, 5,
+        /* Pin Opus encoding/UDP TX to Core 1 at prio 7 (matching MQTT rel_tx):
+         * below monitor(12)/engine(8)/play(8), above denoise(6) and Core 0 HTTP(6). */
+        if (xTaskCreatePinnedToCoreWithCaps(np_tx_task, "np_tx", 16384, NULL, 7,
                                             &s_tx_task, 1, MALLOC_CAP_SPIRAM) != pdPASS) {
             s_tx_task = NULL;
             ESP_LOGE(TAG, "start: tx task failed");
@@ -3444,14 +3572,15 @@ void netp2pnet_status_json(char *buf, size_t n)
     if (n == 0) {
         return;
     }
+    const bool can_flush_nvs = !audio_spectrum_active() && !sdr_local_tx_active() &&
+                               ptt_owner() == PTT_OWNER_NONE && !s_rx_ptt;
     peer_lock();
-    /* The caller runs in the httpd task (internal stack), which is a safe place
-     * to write NVS; the engine task only sets the flag. */
-    if (s_peers_dirty) {
+    /* Defer NVS flash commits while voice or spectrum is active so flash cache
+     * stalls never chop P2P audio or HTTPS spectrum polling. */
+    if (s_peers_dirty && can_flush_nvs) {
         s_peers_dirty = false;
         peers_save();
     }
-    (void)peer_labels_flush(); /* Commit a newly learned label identity once. */
     size_t off = 0;
     char pub[20] = "0.0.0.0";
     if (s_pub_ip) {
@@ -3555,6 +3684,9 @@ void netp2pnet_status_json(char *buf, size_t n)
     buf[off++] = '}';
     buf[off] = '\0';
     peer_unlock();
+    if (can_flush_nvs) {
+        (void)peer_labels_flush(); /* Commit a newly learned label identity outside peer_lock(). */
+    }
 }
 
 /* Separate bounded endpoint: 64 refusals must not crowd the main status/audio poll. */
