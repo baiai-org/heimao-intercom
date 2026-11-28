@@ -165,7 +165,7 @@ static int netcom_update_pause(void) { ++netcom_pauses; seq_netcom = ++shutdown_
 #define nvs_commit maintenance_commit
 static int factory_reset_prepare(void) { ++prepared;return preparing_fails?77:ESP_OK; }
 static void vTaskDelay(int delay) { assert(delay==50); }
-static void board_sa818_power(bool on) { assert(!on && latches>rf_off);++rf_off; }
+static void board_sa818_power(bool on) { if (!on) ++rf_off; }
 static void audio_codec_shutdown(void) { ++codec_shutdowns; seq_codec = ++shutdown_seq; }
 static int audio_i2s_set_enabled(bool on) { assert(!on); ++i2s_disables; seq_i2s = ++shutdown_seq; return ESP_OK; }
 static int board_adc_release(void) { ++adc_releases; return ESP_OK; }
@@ -252,7 +252,7 @@ int main(void) {
     assert(s_restart_save_failed && !boots && !last_slot_saved);
     fail_commit=false;
     wall_utc+=5;clock_ms+=5000;device_maintenance_tick();
-    assert(boots==1 && latches==1 && rf_off==1 && s_rtc_kind==REBOOT_SCHEDULED);
+    assert(boots==1 && latches==1 && rf_off==0 && s_rtc_kind==REBOOT_SCHEDULED);
     assert(last_slot_saved==MONDAY_UTC/60);
 
     /* Simulate power loss and persistent re-load after the scheduled reboot. */
@@ -295,7 +295,7 @@ int main(void) {
     clock_ms+=1499;device_maintenance_tick();assert(boots==1);
     boot_held=true;clock_ms++;device_maintenance_tick();assert(boots==1);
     boot_held=false;clock_ms++;device_maintenance_tick();
-    assert(boots==2 && latches==2 && rf_off==2 && s_rtc_kind==REBOOT_FACTORY);
+    assert(boots==2 && latches==2 && rf_off==0 && s_rtc_kind==REBOOT_FACTORY);
     s_lock=0;s_reboot_kind=0;s_previous_utc=0;update_blocked=false;
     assert(device_maintenance_init()==0);
     assert(device_maintenance_update_begin() && update_blocked);

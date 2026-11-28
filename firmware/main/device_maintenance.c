@@ -282,10 +282,11 @@ static void execute_cold_reboot(unsigned reboot)
     net_http_shutdown();
     net_wifi_shutdown();
 
-    /* 6. Hold safe RTC GPIO levels (AMP_SHDN=1, PTT=1, SA818_PD=0, LEDs=0)
-     *    across the deep-sleep power-down window. */
+    /* 6. Hold safe RTC GPIO levels (AMP_SHDN=1, PTT=1, SA818_PD=1,
+     *    SA818_RXD=1 UART idle, LEDs=0) across the deep-sleep window.
+     *    Keep SA818S powered with UART idle HIGH so repeated deep-sleep
+     *    reboots never push AT1846S into an incomplete PD-sleep state. */
     board_amp_enable(false);
-    board_sa818_power(false);
     board_prepare_deep_sleep_pins();
     vTaskDelay(pdMS_TO_TICKS(50));
     fflush(stdout);

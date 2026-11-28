@@ -58,7 +58,7 @@ static esp_err_t hl_init(void);
 void board_reboot_release_holds(void)
 {
     static const gpio_num_t held[] = {
-        PIN_AMP_SHDN, PIN_SA818_PTT, PIN_SA818_PD, PIN_LED_STATUS, PIN_LED_RX,
+        PIN_AMP_SHDN, PIN_SA818_PTT, PIN_SA818_PD, PIN_SA818_RXD, PIN_LED_STATUS, PIN_LED_RX,
     };
     for (size_t i = 0; i < sizeof(held) / sizeof(held[0]); ++i) {
         (void)gpio_hold_dis(held[i]);
@@ -68,16 +68,31 @@ void board_reboot_release_holds(void)
 
 void board_prepare_deep_sleep_pins(void)
 {
-    /* Hold safe power-down levels across the entire deep-sleep window.
+    /* Hold safe levels across the entire deep-sleep window.
      * On ESP32-S3 GPIO0..21 are RTC GPIOs so individual gpio_hold_en() keeps
      * them latched without enabling global digital-pad autohold; LED_TX (GPIO42)
-     * powers down with the digital domain and turns off automatically. */
+     * powers down with the digital domain and turns off automatically.
+     *
+     * Keep SA818_PD HIGH (powered) and SA818_RXD HIGH (UART idle) across deep
+     * sleep instead of pulling PD low: on this PCB U5 +3V3/VBUS_5V stay on and
+     * PTT has external pull-up R15, so holding PD low for 1 s pushes SA818S /
+     * AT1846S into an incomplete sleep cycle that stacks elevated RSSI offsets
+     * across repeated reboots (observed on both UHF and VHF boards in r11-145). */
     const uint64_t mask = (1ULL << PIN_AMP_SHDN) |
                           (1ULL << PIN_SA818_PTT) |
                           (1ULL << PIN_SA818_PD) |
+                          (1ULL << PIN_SA818_RXD) |
                           (1ULL << PIN_LED_STATUS) |
                           (1ULL << PIN_LED_RX) |
                           (1ULL << PIN_LED_TX);
+    /* Preload latches before gpio_config() so PD and UART TX never glitch low. */
+    gpio_set_level(PIN_AMP_SHDN, 1);
+    gpio_set_level(PIN_SA818_PTT, 1);
+    gpio_set_level(PIN_SA818_PD, SA818_PD_POWERDOWN_ACTIVE_LOW ? 1 : 0);
+    gpio_set_level(PIN_SA818_RXD, 1);
+    gpio_set_level(PIN_LED_STATUS, 0);
+    gpio_set_level(PIN_LED_RX, 0);
+    gpio_set_level(PIN_LED_TX, 0);
     gpio_config_t cfg = {
         .pin_bit_mask = mask,
         .mode         = GPIO_MODE_INPUT_OUTPUT,
@@ -88,13 +103,14 @@ void board_prepare_deep_sleep_pins(void)
     (void)gpio_config(&cfg);
     gpio_set_level(PIN_AMP_SHDN, 1);
     gpio_set_level(PIN_SA818_PTT, 1);
-    board_sa818_power(false);
+    gpio_set_level(PIN_SA818_PD, SA818_PD_POWERDOWN_ACTIVE_LOW ? 1 : 0);
+    gpio_set_level(PIN_SA818_RXD, 1);
     gpio_set_level(PIN_LED_STATUS, 0);
     gpio_set_level(PIN_LED_RX, 0);
     gpio_set_level(PIN_LED_TX, 0);
 
     static const gpio_num_t hold_pins[] = {
-        PIN_AMP_SHDN, PIN_SA818_PTT, PIN_SA818_PD, PIN_LED_STATUS, PIN_LED_RX,
+        PIN_AMP_SHDN, PIN_SA818_PTT, PIN_SA818_PD, PIN_SA818_RXD, PIN_LED_STATUS, PIN_LED_RX,
     };
     for (size_t i = 0; i < sizeof(hold_pins) / sizeof(hold_pins[0]); ++i) {
         (void)gpio_hold_en(hold_pins[i]);
@@ -103,10 +119,22 @@ void board_prepare_deep_sleep_pins(void)
 
 esp_err_t board_safe_state_init(void)
 {
-    const uint64_t mask = (1ULL << PIN_AMP_SHDN) |
-                          (1ULL << PIN_SA818_PTT) |
-                          (1ULL << PIN_SA818_PD);
+    uint64_t mask = (1ULL << PIN_AMP_SHDN) |
+                    (1ULL << PIN_SA818_PTT) |
+                    (1ULL << PIN_SA818_PD);
 
+    /* Preload safe latches (amp off, PTT RX, PD high, and on first boot UART
+     * TX idle high) BEFORE configuring pads and releasing deep-sleep holds.
+     * Never pulse PD low or detach an active UART TX on a subsequent call. */
+    gpio_set_level(PIN_AMP_SHDN, 1);
+    gpio_set_level(PIN_SA818_PTT, 1);
+    gpio_set_level(PIN_SA818_PD, SA818_PD_POWERDOWN_ACTIVE_LOW ? 1 : 0);
+    if (!s_safe_inited) {
+        mask |= (1ULL << PIN_SA818_RXD);
+        gpio_set_level(PIN_SA818_RXD, 1);
+        gpio_set_level(PIN_LED_STATUS, 0);
+        gpio_set_level(PIN_LED_RX, 0);
+    }
     gpio_config_t cfg = {
         .pin_bit_mask = mask,
         /* INPUT_OUTPUT, not OUTPUT: plain OUTPUT disables the pad input path
@@ -116,16 +144,6 @@ esp_err_t board_safe_state_init(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type    = GPIO_INTR_DISABLE,
     };
-    /* Preload safe latches (amp off, PTT RX, PD high) BEFORE configuring pads
-     * and releasing deep-sleep holds. Never pulse PD low on a subsequent call
-     * (e.g. from bringup_run) because that resets SA818S mid-wakeup. */
-    gpio_set_level(PIN_AMP_SHDN, 1);
-    gpio_set_level(PIN_SA818_PTT, 1);
-    gpio_set_level(PIN_SA818_PD, SA818_PD_POWERDOWN_ACTIVE_LOW ? 1 : 0);
-    if (!s_safe_inited) {
-        gpio_set_level(PIN_LED_STATUS, 0);
-        gpio_set_level(PIN_LED_RX, 0);
-    }
     esp_err_t err = gpio_config(&cfg);
     if (err != ESP_OK) {
         if (!s_safe_inited) { board_reboot_release_holds(); }

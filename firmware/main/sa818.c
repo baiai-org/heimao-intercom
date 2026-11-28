@@ -366,18 +366,39 @@ void sa818_shutdown(void)
         s_st.inited = false;
         s_pins_set = false;
         (void)uart_wait_tx_done(SA818_UART_PORT, pdMS_TO_TICKS(100));
+        /* Hand PIN_SA818_RXD (ESP32 TX -> SA818 RXD) seamlessly to GPIO idle
+         * HIGH before deleting UART1 so SA818S never sees a floating/low glitch
+         * during HTTP/Wi-Fi teardown or deep-sleep reboot. */
+        gpio_set_level(PIN_SA818_RXD, 1);
+        const gpio_config_t tx_idle = {
+            .pin_bit_mask = (1ULL << PIN_SA818_RXD),
+            .mode         = GPIO_MODE_INPUT_OUTPUT,
+            .pull_up_en   = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type    = GPIO_INTR_DISABLE,
+        };
+        (void)gpio_config(&tx_idle);
         (void)uart_driver_delete(SA818_UART_PORT);
     }
-    /* Release UART pins to pure high-Z input (no internal pull-up) so ESP32
-     * cannot back-power SA818S while PD is held low during deep-sleep reboot. */
-    const gpio_config_t hi_z = {
-        .pin_bit_mask = (1ULL << PIN_SA818_RXD) | (1ULL << PIN_SA818_TXD),
+    /* Re-assert ESP32 TX (SA818 RXD) idle HIGH and keep ESP32 RX (SA818 TXD)
+     * as high-Z input while SA818_PD remains HIGH across reboot. */
+    gpio_set_level(PIN_SA818_RXD, 1);
+    const gpio_config_t tx_idle = {
+        .pin_bit_mask = (1ULL << PIN_SA818_RXD),
+        .mode         = GPIO_MODE_INPUT_OUTPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
+    };
+    (void)gpio_config(&tx_idle);
+    const gpio_config_t rx_hiz = {
+        .pin_bit_mask = (1ULL << PIN_SA818_TXD),
         .mode         = GPIO_MODE_INPUT,
         .pull_up_en   = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type    = GPIO_INTR_DISABLE,
     };
-    (void)gpio_config(&hi_z);
+    (void)gpio_config(&rx_hiz);
     if (locked) {
         xSemaphoreGive(s_uart_mutex);
     }
