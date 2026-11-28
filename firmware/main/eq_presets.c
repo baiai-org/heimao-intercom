@@ -240,3 +240,14 @@ esp_err_t eq_presets_http(httpd_req_t *req)
     }
     return failure(req, "503 Service Unavailable", "EQ 写入未确认，已保存数据可重新读取");
 }
+
+esp_err_t eq_presets_reset(void)
+{
+    eq_store_t store;
+    esp_err_t err = load(&store);
+    if (err != ESP_OK) {
+        store = (eq_store_t){ .format = STORE_FORMAT };
+    }
+    memset(store.slots, 0, sizeof(store.slots));
+    return save(&store);
+}

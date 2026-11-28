@@ -1337,6 +1337,17 @@ button.warn-btn:hover:not(:disabled) {
 @media (max-width: 1180px) {
   .hero-deck { grid-template-columns: 1fr; }
   .rack-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rack-grid > .card[data-mob-sec="ch"] { grid-column: 1 / -1; }
+  .rack-grid > .card > .ch-list {
+    flex: 0 0 auto;
+    min-height: 280px;
+    max-height: 460px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    gap: 8px;
+  }
+  .rack-grid > .card > .ch-list > div:only-child { grid-column: 1 / -1; }
   .bottom-grid { grid-template-columns: 1fr; }
 }
 
@@ -1348,7 +1359,9 @@ button.warn-btn:hover:not(:disabled) {
   .rack-grid > .card, .bottom-grid > .card,
   .card, .mode-stage, .subcard { min-width: 0; }
   .rack-grid, .bottom-grid { grid-template-columns: 1fr; }
+  .rack-grid > .card[data-mob-sec="ch"] { grid-column: auto; }
   .rack-grid > .card > .ch-list {
+    display: flex; flex-direction: column;
     flex: 0 0 auto; height: 46vh; min-height: 260px; max-height: 420px;
   }
   .card, .mode-stage { overflow-x: auto; }
@@ -1665,26 +1678,170 @@ body[data-panel-layout="detail"] .panel-nav { display: none; }
   display: flex; flex-direction: column; padding: 14px 18px; background: #080e1c; color: #f5f5f7; box-sizing: border-box;
 }
 #audioSpectrum[data-size="float"] {
-  position: fixed; right: 16px; bottom: 16px; width: min(540px, calc(100vw - 24px)); height: 340px;
-  min-width: 300px; min-height: 220px; max-width: calc(100vw - 12px); max-height: calc(100vh - 12px);
-  resize: both; overflow: auto; z-index: 1950; margin: 0;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
-  border: 1px solid var(--line-hi); border-top: 2.5px solid var(--cyan);
+  position: fixed; right: 16px; bottom: 16px; width: min(520px, calc(100vw - 24px)); height: 290px;
+  min-width: 280px; min-height: 180px; max-width: calc(100vw - 12px); max-height: calc(100vh - 12px);
+  resize: both; overflow: hidden; z-index: 1950; margin: 0; padding: 0;
+  background: #080e1c;
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.48);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 12px;
   display: flex; flex-direction: column;
 }
-#audioSpectrum[data-size="float"] > header { cursor: move; user-select: none; }
 #audioSpectrum[data-size="docpip"] {
-  flex: 1 1 auto; margin: 0; border: none; border-radius: 0;
-  display: flex; flex-direction: column; height: 100vh; box-sizing: border-box;
+  flex: 1 1 auto; margin: 0; padding: 0; border: none; border-radius: 0;
+  background: #080e1c; box-shadow: none;
+  display: flex; flex-direction: column; width: 100vw; height: 100vh; box-sizing: border-box;
+  overflow: hidden;
 }
-.orl-collapse-card { padding: 8px 12px; }
-.orl-collapse-card.is-open { padding: 10px 13px; }
-.orl-collapse-card > .orl-collapse-bar { background: transparent; border: none; padding: 2px 0; border-radius: 0; }
-.orl-collapse-card.is-open > .orl-collapse-bar {
-  padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--line);
+#audioSpectrum[data-size="docpip"] > header,
+#audioSpectrum[data-size="docpip"] .spectrum-toolbar,
+#audioSpectrum[data-size="docpip"] .spectrum-legend,
+#audioSpectrum[data-size="float"] > header,
+#audioSpectrum[data-size="float"] .spectrum-toolbar,
+#audioSpectrum[data-size="float"] .spectrum-legend {
+  display: none !important;
+}
+#audioSpectrum[data-size="docpip"] .spectrum-plot,
+#audioSpectrum[data-size="float"] .spectrum-plot {
+  border-radius: 0; border: none; height: 100%; width: 100%;
+}
+#audioSpectrum[data-size="float"] .spectrum-plot { cursor: move; user-select: none; }
+.spectrum-pip-bar {
+  display: none;
+  position: absolute; top: 8px; right: 8px; z-index: 10;
+  align-items: center; gap: 4px;
+  padding: 4px 6px; border-radius: 999px;
+  background: rgba(8, 14, 28, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  backdrop-filter: blur(8px);
+  opacity: 0; pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+#audioSpectrum[data-size="docpip"] .spectrum-pip-bar,
+#audioSpectrum[data-size="float"] .spectrum-pip-bar {
+  display: inline-flex;
+}
+#audioSpectrum[data-size="docpip"]:hover .spectrum-pip-bar,
+#audioSpectrum[data-size="docpip"]:focus-within .spectrum-pip-bar,
+#audioSpectrum[data-size="float"]:hover .spectrum-pip-bar,
+#audioSpectrum[data-size="float"]:focus-within .spectrum-pip-bar {
+  opacity: 1; pointer-events: auto;
+}
+.spectrum-pip-bar button {
+  min-height: 26px !important; padding: 2px 9px !important;
+  font-size: 11px !important; border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.10) !important;
+  color: #e2e8f0 !important; border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow: none !important; transform: none !important;
+}
+.spectrum-pip-bar button[aria-pressed="true"] {
+  background: rgba(232, 78, 27, 0.85) !important;
+  border-color: rgba(255, 138, 92, 0.8) !important;
+  color: #fff !important;
+}
+.spectrum-pip-placeholder {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; border-radius: var(--radius-md);
+  background: var(--glass-card-inset); border: 1px dashed var(--line-hi);
+  color: var(--fg-2); font-size: 12.5px; margin-top: 10px;
+}
+.spectrum-pip-placeholder button { min-height: 32px; padding: 4px 12px; font-size: 12px; }
+.orl-collapse-card { padding: 8px 10px; }
+.orl-collapse-card.is-open { padding: 10px 12px; }
+.orl-collapse-card > .orl-collapse-bar {
+  background: transparent; border: none; padding: 6px 8px;
+  border-radius: calc(var(--radius-md) - 4px);
+  box-shadow: none; transform: none;
+}
+.orl-collapse-card > .orl-collapse-bar:hover:not(:disabled) {
+  background: rgba(128, 136, 152, 0.11);
+  border-color: transparent; box-shadow: none; transform: none;
+}
+.orl-collapse-card > .orl-collapse-bar:active:not(:disabled) {
+  background: rgba(128, 136, 152, 0.17);
+  box-shadow: none; transform: none;
+}
+html[data-theme="dark"] .orl-collapse-card > .orl-collapse-bar:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+}
+html[data-theme="dark"] .orl-collapse-card > .orl-collapse-bar:active:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+}
+.orl-collapse-card.is-open > .orl-collapse-bar { margin-bottom: 6px; }
+.orl-collapse-card.is-open > .orl-collapse-body {
+  padding-top: 8px; border-top: 1px solid var(--line);
 }
 .orl-collapse-card > .orl-collapse-body > .subcard-head:first-child { display: none; }
 .orl-collapse-card > .orl-collapse-body > .sec-label:first-child { display: none; }
+#statCollapseBtn {
+  border-radius: var(--radius-md);
+  background: var(--glass-card-inset);
+  border: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 var(--glass-rim);
+}
+#statCollapseBtn:hover:not(:disabled) {
+  background: var(--bg-3);
+  border-color: var(--glass-edge-hi);
+  box-shadow: inset 0 1px 0 var(--glass-rim);
+  transform: none;
+}
+#statCollapseBtn:active:not(:disabled) { transform: none; box-shadow: none; }
+.orl-head-toggle {
+  border-radius: 999px !important;
+  box-shadow: none !important;
+}
+.orl-head-toggle:hover:not(:disabled),
+.orl-head-toggle:active:not(:disabled) { transform: none !important; box-shadow: none !important; }
+.eq-denoise details > summary {
+  cursor: pointer; list-style: none;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border-radius: 9px;
+  font-size: 12.5px; font-weight: 600; color: var(--fg-2);
+  transition: background-color 0.15s ease;
+}
+.eq-denoise details > summary::-webkit-details-marker { display: none; }
+.eq-denoise details > summary::before {
+  content: '▸'; color: var(--cyan); font-size: 11px; transition: transform 0.18s ease;
+}
+.eq-denoise details[open] > summary::before { transform: rotate(90deg); }
+.eq-denoise details > summary:hover { background: rgba(128, 136, 152, 0.11); }
+
+/* Uniform full-width dB gain rows (identical slider width on mobile & desktop) */
+.gain-list { display: flex; flex-direction: column; gap: 11px; margin: 4px 0 10px; }
+.gain-item { display: flex; flex-direction: column; gap: 6px; }
+.gain-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.gain-lbl {
+  font-size: 12.5px; font-weight: 600; color: var(--fg);
+  min-width: 0; flex: 1 1 auto; line-height: 1.3;
+}
+.gain-ctl { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+.gain-db-input {
+  width: 78px !important; flex: 0 0 78px !important; min-height: 30px !important;
+  padding: 3px 8px !important; text-align: right;
+  font-family: var(--mono); font-size: 12px !important; font-weight: 700;
+  color: var(--cyan) !important; background: var(--bg-1) !important;
+  border: 1px solid var(--line-hi) !important; border-radius: 8px !important;
+  font-variant-numeric: tabular-nums;
+}
+.gain-db-input:focus {
+  border-color: var(--cyan) !important;
+  box-shadow: 0 0 0 2px var(--cyan-dim) !important;
+}
+.gain-track { width: 100%; display: flex; align-items: center; }
+.gain-track input[type="range"] {
+  width: 100% !important; flex: 1 1 100% !important; margin: 0;
+}
+
+/* Firmware current version bar inside OTA & Online Update sections */
+.fw-ver-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 7px 11px; margin-bottom: 10px;
+  border-radius: 9px; background: var(--bg-1); border: 1px solid var(--line);
+  font-size: 12px; color: var(--fg-2);
+}
+.fw-ver-bar strong {
+  font-family: var(--mono); font-size: 12.5px; font-weight: 700; color: var(--cyan);
+}
 @media (pointer: coarse) { #audioSpectrum button { min-height: 40px; } }
 
 /* ==================== 2026 APPLE LIQUID GLASS C+ ENGINE ==================== */
@@ -1932,10 +2089,10 @@ html[data-theme="light"] .dispatch-cockpit::after {
   backdrop-filter: none !important;
 }
 #audioSpectrum[data-size="float"] {
-  background: var(--glass-bar-scrolled);
-  -webkit-backdrop-filter: blur(22px) saturate(185%);
-  backdrop-filter: blur(22px) saturate(185%);
-  box-shadow: inset 0 1px 0 var(--glass-rim), var(--glass-shadow-float);
+  background: #080e1c;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.48);
 }
 
 /* Concentric Inner Surfaces */
@@ -2808,9 +2965,8 @@ button {
     <div class="brand">
       <div class="brand-mark" style="position:relative;overflow:hidden"><img src="/brand-icon.png" alt="黑猫互联" style="width:100%;height:100%;object-fit:contain;border-radius:inherit"><span class="brand-dot" id="hbDot" style="position:absolute;bottom:2px;right:2px"></span></div>
       <div class="brand-text">
-        <h1><span data-hm="panel">黑猫控制面板</span> <span class="brand-ver">无线电与网络对讲</span></h1>
+        <h1><span data-hm="panel">黑猫控制面板</span></h1>
         <div id="handsetName" style="font-size:16px;overflow-wrap:anywhere;max-width:36ch">黑猫智能手台</div>
-        <div class="brand-sub"><span data-hm="project">黑猫互联</span> · <span data-hm="device">黑猫智能手台</span></div>
       </div>
     </div>
     <div class="telemetry-strip">
@@ -2860,15 +3016,15 @@ button {
       <div class="vfo-grid">
         <div class="vfo-cell" id="vfoRxCell">
           <div class="vfo-head">
-            <span class="vfo-role rx">VFO-A · 接收 RX</span>
-            <span class="vfo-subtone" id="vfoRxTone">CTCSS 关</span>
+            <span class="vfo-role rx">接收 RX</span>
+            <span class="vfo-subtone" id="vfoRxTone">亚音 关</span>
           </div>
           <div class="vfo-digits"><span id="vfoRxBig">—</span><small>MHz</small></div>
         </div>
         <div class="vfo-cell" id="vfoTxCell">
           <div class="vfo-head">
-            <span class="vfo-role tx">VFO-B · 发射 TX</span>
-            <span class="vfo-subtone" id="vfoTxTone">CTCSS 关</span>
+            <span class="vfo-role tx">发射 TX</span>
+            <span class="vfo-subtone" id="vfoTxTone">亚音 关</span>
           </div>
           <div class="vfo-digits"><span id="vfoTxBig">—</span><small>MHz</small></div>
         </div>
@@ -2922,7 +3078,7 @@ button {
           <button type="button" id="spectrumCollapseBtn" class="orl-head-toggle" aria-expanded="false" aria-controls="spectrumBody">展开频谱 ▾</button>
         </header>
         <div id="spectrumBody" class="orl-collapse-body" hidden>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:8px 0">
+          <div class="spectrum-toolbar" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:8px 0">
             <div class="spectrum-switch" role="group" aria-label="频谱视图" style="margin:0">
               <button type="button" data-view="surface" aria-pressed="true">3D 频谱</button>
               <button type="button" data-view="waterfall" aria-pressed="false">彩色瀑布</button>
@@ -2951,20 +3107,20 @@ button {
     <div class="dispatch-cockpit">
       <div>
         <div class="sec-label" style="margin-top:0">
-          <span>通信架构模式切换 (HOT-SWITCH)</span>
+          <span>工作模式</span>
           <span id="txState" class="tag-chip">PTT 待机</span>
         </div>
         <div id="ixSeg">
           <button type="button" data-m="0" class="on">
-            <span class="m-code" id="rfModeCode">MODE 00 · RF</span>
+            <span class="m-code" id="rfModeCode">RF</span>
             <span class="m-title">本地模拟</span>
           </button>
           <button type="button" data-m="1">
-            <span class="m-code">MODE 01 · NET-P2P</span>
+            <span class="m-code">P2P</span>
             <span class="m-title">公网直连</span>
           </button>
           <button type="button" data-m="2">
-            <span class="m-code">MODE 02 · EMQX</span>
+            <span class="m-code">中继</span>
             <span class="m-title">网络中继</span>
           </button>
         </div>
@@ -2973,9 +3129,9 @@ button {
       <!-- Master PTT Trigger & Monitor Controls -->
       <div class="ptt-console">
         <div class="ptt-main-row">
-          <button class="tx" id="txBtn">● 开始电台发射 (PTT)</button>
-          <button id="mOn" class="pri" title="开启 SA818 模拟接收守听">开启守听</button>
-          <button id="mOff" title="停止模拟守听">静音</button>
+          <button class="tx" id="txBtn">● 开始发射 (PTT)</button>
+          <button id="mOn" class="pri" title="开启接收守听">开启守听</button>
+          <button id="mOff" title="停止守听">静音</button>
         </div>
         <span id="talkTime" hidden></span>
       </div>
@@ -2983,27 +3139,19 @@ button {
       <!-- MODE 01/02: should a network talk also key the local radio? -->
       <div class="ptt-sub-row" data-modes="1,2" style="display:none">
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <span style="font-size:11.5px;color:var(--dim)">网络对讲发射方式</span>
+          <span style="font-size:11.5px;color:var(--dim)">网络发话同时发射</span>
           <div class="secs-Quick" id="rfSeg">
             <button type="button" data-rf="0" class="on">仅网络</button>
             <button type="button" data-rf="1">网络 + 本机射频</button>
           </div>
-          <span style="font-size:11px;color:var(--dim)">「网络 + 本机射频」= 麦克风音频同时上中继和本机电台</span>
         </div>
       </div>
 
       <!-- Contextual Mode Panel: Mode 0 (Local Summary) -->
       <div class="mode-stage" data-modes="0">
-        <div class="stage-head">
-          <span class="stage-title">● 本地模拟对讲链路</span>
+        <div class="stage-head" style="margin-bottom:0;padding-bottom:0;border-bottom:0">
+          <span class="stage-title">● 本地模拟对讲</span>
           <span class="tag-chip" id="rfPhysical">射频待设置</span>
-        </div>
-        <div class="topo-flow">
-          <span class="topo-node">麦克风 / ES8311</span>
-          <span class="topo-arrow">⇄</span>
-          <span class="topo-node">ESP32-S3 6段EQ/固定增益</span>
-          <span class="topo-arrow">⇄</span>
-          <span class="topo-node" id="rfAntenna">SA818S 射频天线</span>
         </div>
       </div>
 
@@ -3077,7 +3225,7 @@ button {
           <button id="npHubT" class="pri" style="flex:none">作为群聊枢纽</button>
           <span id="npState1" style="flex:1;font-family:var(--mono);font-size:11px;color:var(--fg-2)">-</span>
         </div>
-        <div class="hint" style="margin:4px 0 8px;color:var(--fg-2);line-height:1.6">一组只开启一台枢纽，其他成员关闭此开关并连接枢纽，房间号与密钥须一致。开关只控制转发，不会自动添加对端；转发成员的地址不会作为直连地址显示。</div>
+        <div class="hint" style="margin:4px 0 8px;color:var(--fg-2);line-height:1.5">每组仅开启一台枢纽，其余设备关闭并连接枢纽。</div>
         <div id="np2pAdvSection" class="subcard">
           <div class="subcard-head">高级：STUN、拒绝列表与网络诊断</div>
           <div class="row" style="margin:3px 0">
@@ -3124,12 +3272,12 @@ button {
     <!-- 网络通联: browser audio head (radio -> browser speaker, browser mic -> radio) -->
     <div class="card" style="grid-column:1/-1">
       <div class="card-head">
-        <h2><i></i>网络通联 · 浏览器收听与发射</h2>
+        <h2><i></i>浏览器收听与发话</h2>
         <span id="sdrBadge" class="tag-chip" style="font-size:11px">已关闭</span>
       </div>
       <div class="row sdr-actions">
-        <button id="sdrBtn" class="pri">开启网络通联</button>
-        <button id="sdrBeep" class="mini" title="播放 1 秒测试音，确认浏览器音频输出正常">测试喇叭</button>
+        <button id="sdrBtn" class="pri">开启浏览器通联</button>
+        <button id="sdrBeep" class="mini" title="播放 1 秒测试音">测试喇叭</button>
         <button id="sdrPtt" class="tx" disabled>● 点击发射 (PTT)</button>
       </div>
       <div class="row" style="margin:0 0 6px;gap:8px;align-items:center">
@@ -3140,18 +3288,17 @@ button {
         <button id="sdrMicScan" class="mini">刷新</button>
       </div>
       <div id="sdrHttpsHint" style="display:none;font-size:11.5px;color:var(--amber);line-height:1.6;margin:0 0 6px">
-        当前是 http 页面，浏览器不允许使用麦克风。
-        <a id="sdrHttpsLink" href="#" style="color:var(--amber);text-decoration:underline;font-weight:600">点这里用 https 打开本面板</a>
-        （首次会提示证书风险，选择"继续访问"即可；之后收听、发射都正常）
+        当前为 HTTP 访问，使用麦克风需
+        <a id="sdrHttpsLink" href="#" style="color:var(--amber);text-decoration:underline;font-weight:600">切换至 HTTPS 打开</a>。
       </div>
-      <div style="font-family:var(--mono);font-size:11px;color:var(--dim);line-height:1.6" id="sdrInfo">电台接收音频 → 本浏览器喇叭；按住 PTT 用本机麦克风发射</div>
+      <div style="font-family:var(--mono);font-size:11px;color:var(--dim);line-height:1.5" id="sdrInfo">开启后可用本机喇叭收听、麦克风发话</div>
     </div>
 
 
     <!-- Column 1: SA818 RF Synthesizer & Sub-audible Tones -->
     <div class="card" data-mob-sec="rf">
       <div class="card-head">
-        <h2><i></i>射频信道与亚音调谐</h2>
+        <h2><i></i>射频参数</h2>
         <span class="tag-chip" id="rfRange">频段待读取</span>
       </div>
 
@@ -3166,8 +3313,8 @@ button {
           </select>
           <button id="rfBandSet" class="pri">确认频段</button>
         </div>
-        <div id="rfStatus" style="font-size:12px;line-height:1.6;margin-bottom:8px;color:var(--amber)">读取射频状态…</div>
-        <div style="font-size:11px;color:var(--dim);line-height:1.6;margin-bottom:8px">按实际安装的模块选择，并使用对应频段天线。切换后由你提交收发频率，原信道库保留。</div>
+        <div id="rfStatus" style="font-size:12px;line-height:1.6;margin-bottom:6px;color:var(--amber)">读取射频状态…</div>
+        <div style="font-size:11px;color:var(--dim);line-height:1.5;margin-bottom:8px">请按实际模块频段选择并配接对应天线。</div>
         <form id="txTimeoutForm" class="rf-timeout" style="margin-bottom:0;border-bottom:none">
           <div class="row">
             <label for="txTimeout">发射超时</label>
@@ -3205,19 +3352,19 @@ button {
       <div class="step-strip">
         <button type="button" data-fstep="-0.025">-25k</button>
         <button type="button" data-fstep="-0.0125">-12.5k</button>
-        <button type="button" id="fSync" title="将发射频率设为与接收频率一致并自动下发">TX=RX</button>
+        <button type="button" id="fSync" title="使发射频率等于接收频率">TX=RX</button>
         <button type="button" data-fstep="0.0125">+12.5k</button>
         <button type="button" data-fstep="0.025">+25k</button>
       </div>
-      <div id="rfStepHint" style="font-size:11px;color:var(--dim);line-height:1.6;margin-bottom:4px"></div>
-      <p id="freqApplyState" role="status" style="font-size:12px;color:var(--dim);margin:0 0 10px;min-height:1.4em">写入有效收发频率后将自动下发至电台模块</p>
+      <div id="rfStepHint" style="font-size:11px;color:var(--dim);line-height:1.5;margin-bottom:4px"></div>
+      <p id="freqApplyState" role="status" style="font-size:12px;color:var(--dim);margin:0 0 10px;min-height:1.4em">修改后自动生效</p>
 
-      <div class="sec-label"><span>信道带宽 · 静噪 · 发射功率</span></div>
+      <div class="sec-label"><span>带宽 · 静噪 · 功率</span></div>
       <div class="row">
         <label>信道带宽</label>
         <select id="bw">
-          <option value="0">12.5 kHz 窄带 (NFM)</option>
-          <option value="1">25.0 kHz 宽带 (WFM)</option>
+          <option value="0">12.5 kHz 窄带</option>
+          <option value="1">25.0 kHz 宽带</option>
         </select>
       </div>
       <div class="row">
@@ -3225,7 +3372,6 @@ button {
         <button id="pwrT" style="flex:1">切换高 / 低功率</button>
         <span class="val" id="pwrV">-</span>
       </div>
-      <div style="font-size:11px;color:var(--dim);margin-bottom:10px">低功率接地，高功率释放；发射中更改会在松开 PTT 后生效。</div>
       <div class="row">
         <label>静噪门限 SQ</label>
         <input type="range" id="sq" min="0" max="8">
@@ -3237,7 +3383,7 @@ button {
         <span class="val" id="volV">-</span>
       </div>
 
-      <div class="sec-label"><span>CTCSS 模拟亚音 / DCS 数字亚音</span></div>
+      <div class="sec-label"><span>亚音设置</span></div>
       <div class="row">
         <label>接收亚音 RX</label>
         <select id="trx">
@@ -3285,8 +3431,7 @@ button {
     <!-- Column 2: Audio DSP Gain Matrix & Roger Beep Studio -->
     <div class="card" data-mob-sec="audio">
       <div class="card-head">
-        <h2><i></i>音频增益矩阵与尾音信令</h2>
-        <span class="tag-chip">ES8311 DSP</span>
+        <h2><i></i>音频与尾音</h2>
       </div>
 
       <div class="sec-label" style="margin-top:0"><span>喇叭音量</span></div>
@@ -3318,9 +3463,9 @@ button {
         </div>
       </div>
 
-      <div class="sec-label"><span>发射结束信令 (ROGER BEEP)</span></div>
+      <div class="sec-label"><span>发射尾音</span></div>
       <div class="row">
-        <label>信令样式</label>
+        <label>尾音样式</label>
         <select id="ixTailSel">
           <option value="0">关闭尾音</option>
           <option value="1">单音 Beep (880Hz)</option>
@@ -3338,15 +3483,15 @@ button {
         <label>应用模式</label>
         <label class="tail-mode-chk">
           <input type="checkbox" id="ixTailM0" value="1" checked>
-          MODE 00 · 本地射频
+          本地射频
         </label>
         <label class="tail-mode-chk">
           <input type="checkbox" id="ixTailM1" value="2" checked>
-          MODE 01 · 公网 P2P
+          公网直连
         </label>
         <label class="tail-mode-chk">
           <input type="checkbox" id="ixTailM2" value="4" checked>
-          MODE 02 · 网络中继
+          网络中继
         </label>
       </div>
       <div class="row" id="ixTailGainRow">
@@ -3370,65 +3515,73 @@ button {
         <span id="ixTailInfo" style="flex:1;font-family:var(--mono);font-size:11.5px;color:var(--dim)">-</span>
       </div>
 
-      <!-- Per-path transmit gains: one row per physical route through the board. -->
+      <!-- Per-path transmit/receive gains: unified dB scale & uniform full-width sliders -->
       <div id="audioGainsSection" class="subcard">
       <div class="subcard-head">发射与接收路径高级增益</div>
-      <div class="row" style="margin-top:0">
-        <label>本机麦克风 → 射频／网络</label>
-        <input type="range" id="txgain" min="1" max="255" step="1">
-        <span class="val" id="txgainV">-</span>
+      <div class="gain-list">
+        <div class="gain-item">
+          <div class="gain-head">
+            <label class="gain-lbl" for="txgain">本机麦克风 → 射频／网络</label>
+            <div class="gain-ctl">
+              <input type="text" id="txgainIn" class="gain-db-input" inputmode="text" autocomplete="off" aria-label="本机麦克风增益 (dB)" value="0 dB">
+              <span id="txgainV" hidden>0 dB</span>
+            </div>
+          </div>
+          <div class="gain-track"><input type="range" id="txgain" min="-24" max="24" step="1" value="0"></div>
+        </div>
+        <div class="gain-item">
+          <div class="gain-head">
+            <label class="gain-lbl" for="ntxgain">手机/网络语音 → 射频</label>
+            <div class="gain-ctl">
+              <input type="text" id="ntxgainIn" class="gain-db-input" inputmode="text" autocomplete="off" aria-label="手机或网络语音增益 (dB)" value="+24 dB">
+              <span id="ntxgainV" hidden>+24 dB</span>
+            </div>
+          </div>
+          <div class="gain-track"><input type="range" id="ntxgain" min="-24" max="24" step="1" value="24"></div>
+        </div>
+        <div class="gain-item">
+          <div class="gain-head">
+            <label class="gain-lbl" for="bgtx">网络桥接 → 射频重发</label>
+            <div class="gain-ctl">
+              <input type="text" id="bgtxIn" class="gain-db-input" inputmode="text" autocomplete="off" aria-label="网络桥接增益 (dB)" value="0 dB">
+              <span id="bgtxV" hidden>0 dB</span>
+            </div>
+          </div>
+          <div class="gain-track"><input type="range" id="bgtx" min="-25" max="12" step="1" value="0"></div>
+        </div>
+        <div class="gain-item">
+          <div class="gain-head">
+            <label class="gain-lbl" for="gain">射频 → 本机喇叭</label>
+            <div class="gain-ctl">
+              <input type="text" id="gainIn" class="gain-db-input" inputmode="text" autocomplete="off" aria-label="射频至喇叭增益 (dB)" value="+16 dB">
+              <span id="gainV" hidden>+16 dB</span>
+            </div>
+          </div>
+          <div class="gain-track"><input type="range" id="gain" min="-24" max="24" step="1" value="16"></div>
+        </div>
+        <div class="gain-item">
+          <div class="gain-head">
+            <label class="gain-lbl" for="rxnetgain">射频 → 手机/网页</label>
+            <div class="gain-ctl">
+              <input type="text" id="rxnetgainIn" class="gain-db-input" inputmode="text" autocomplete="off" aria-label="射频至网络增益 (dB)" value="0 dB">
+              <span id="rxnetgainV" hidden>0 dB</span>
+            </div>
+          </div>
+          <div class="gain-track"><input type="range" id="rxnetgain" min="-25" max="24" step="1" value="0"></div>
+        </div>
       </div>
-      <div class="row" style="margin-top:-6px">
-        <span style="flex:1;font-size:11px;color:var(--dim)">机身麦克风专用；调手机发话用下一行</span>
-      </div>
-      <div class="row">
-        <label>手机/网络语音 → 射频</label>
-        <input type="range" id="ntxgain" min="1" max="255" step="1">
-        <span class="val" id="ntxgainV">-</span>
-      </div>
-      <div class="row" style="margin-top:-6px">
-        <span style="flex:1;font-size:11px;color:var(--dim)">只影响手机 App / 网页语音，不动机身麦克风</span>
-      </div>
-      <div class="row" style="margin-top:-2px">
+      <div class="row" style="margin-top:4px">
         <label>发射预加重</label>
         <input type="checkbox" id="txpre" style="flex:0 0 auto">
-        <span style="flex:1;font-size:11px;color:var(--dim)">+6 dB/倍频程（1.2 kHz 起）；对端是商业手台时保持开启</span>
-      </div>
-      <div class="row">
-        <label>网络桥接 → 射频重发</label>
-        <input type="range" id="bgtx" min="0" max="64" step="1">
-        <span class="val" id="bgtxV">-</span>
-      </div>
-      <div class="row" style="margin-top:-6px">
-        <span style="flex:1;font-size:11px;color:var(--dim)">只影响“模拟↔网络桥接”转发的那条路</span>
-      </div>
-      <div class="row">
-        <label>射频 → 喇叭</label>
-        <input type="range" id="gain" min="1" max="255" step="1">
-        <span class="val" id="gainV">-</span>
-      </div>
-      <div class="row" style="margin-top:-6px">
-        <span style="flex:1;font-size:11px;color:var(--dim)">只影响本机喇叭这条接收路（1/16 倍）</span>
-      </div>
-      <div class="row">
-        <label>射频 → 网络</label>
-        <input type="range" id="rxnetgain" min="0" max="255" step="1">
-        <span class="val" id="rxnetgainV">-</span>
-      </div>
-      <div class="row" style="margin-top:-6px">
-        <span style="flex:1;font-size:11px;color:var(--dim)">只影响推给浏览器/APP 的那份；64 = +12 dB</span>
+        <span style="flex:1;font-size:11px;color:var(--dim)">对端为商业手台时建议开启</span>
       </div>
       <div class="row" style="margin-bottom:0">
-        <label>DAC 数字音量</label>
+        <label>DAC 音量</label>
         <span id="cvolV" style="flex:1;font-family:var(--mono);font-size:11.5px;color:var(--dim)">-</span>
-        <span style="font-size:11px;color:var(--dim)">只读</span>
       </div>
       <div class="row" style="margin-bottom:0">
-        <label>发射峰值</label>
+        <label>上次发射峰值</label>
         <span id="txPeakV" style="flex:1;font-family:var(--mono);font-size:11.5px;color:var(--dim)">-</span>
-      </div>
-      <div class="row" style="margin-top:-6px;margin-bottom:0">
-        <span style="flex:1;font-size:11px;color:var(--dim)">手机送入 / 板端送出（满刻度 32767）/ 削顶样本数；发一次话再看</span>
       </div>
       </div>
     </div>
@@ -3436,17 +3589,17 @@ button {
     <!-- Column 3: Preset Channel Memory Bank -->
     <div class="card" data-mob-sec="ch">
       <div class="card-head">
-        <h2><i></i>预设信道存储库 (MEMORY BANK)</h2>
+        <h2><i></i>预设信道</h2>
         <span class="tag-chip" id="chCountBadge">0 / 99</span>
       </div>
 
       <div class="row" style="margin-top:0">
-        <input id="chName" type="text" maxlength="23" placeholder="输入频道名称（如：救援中继 / 438.5直频）">
+        <input id="chName" type="text" maxlength="23" placeholder="输入频道名称">
         <button id="chSave" class="pri">存入当前参数</button>
       </div>
 
       <div class="row" style="margin-top:8px">
-        <input id="chSearch" type="search" placeholder="搜索频道名或频率（如 438.5 / 中继）">
+        <input id="chSearch" type="search" placeholder="搜索频道名或频率">
       </div>
 
       <div class="ch-list" id="chList"></div>
@@ -3460,7 +3613,7 @@ button {
     <!-- Left: 6-Band Parametric Equalizer Fader Console + Live SVG Curve -->
     <div class="card">
       <div class="card-head">
-        <h2><i></i>6 段参量均衡调音台 (PARAMETRIC EQ)</h2>
+        <h2><i></i>6 段均衡器</h2>
         <button id="eqReset" class="pri">全部归 0 dB</button>
       </div>
 
@@ -3584,17 +3737,21 @@ button {
     <!-- Right: Real-time Event & Telemetry Console -->
     <div class="card">
       <div class="card-head">
-        <h2><i></i>系统事件、升级与恢复</h2>
+        <h2><i></i>日志与固件维护</h2>
       </div>
       <div id="eventLogSection" class="subcard" style="margin-top:0">
-        <div class="subcard-head">系统事件与指令终端 (EVENT LOG)</div>
+        <div class="subcard-head">系统日志</div>
         <div class="row" style="margin:0 0 8px;flex-wrap:wrap;gap:8px">
-          <button id="logClr">清空终端</button>
+          <button id="logClr">清空日志</button>
         </div>
         <div id="log"></div>
       </div>
       <div id="otaResetSection" class="subcard">
         <div class="subcard-head">固件手动升级与恢复设置</div>
+        <div class="fw-ver-bar" id="otaCurVerRow">
+          <span>当前固件版本</span>
+          <strong id="otaCurVer">读取中…</strong>
+        </div>
         <div class="row" style="margin-top:4px;margin-bottom:0;gap:8px">
           <button id="facReset" class="warn-btn" style="flex:1 1 160px;padding:9px 12px;min-height:40px">面板恢复默认参数</button>
           <button id="facWipe" type="button" disabled class="warn-btn" style="flex:1 1 160px;padding:9px 12px;min-height:40px">彻底恢复出厂设置</button>
@@ -3608,11 +3765,15 @@ button {
           <button id="otaBtn" class="pri" style="flex:none;padding:9px 14px;min-height:40px">上传升级固件</button>
         </div>
         <div id="otaHint" style="font-size:11px;color:var(--dim);margin-top:6px;line-height:1.5">
-          选择黑猫智能手台的应用 OTA 固件（.bin）：上传后自动校验并重启，升级期间不要断电。
+          选择应用 OTA 固件（.bin），上传校验后自动重启。
         </div>
       </div>
       <div id="onlineUpdate" class="subcard" style="margin-top:12px" hidden>
         <div class="subcard-head">手台在线更新</div>
+        <div class="fw-ver-bar" id="onlineCurVerRow">
+          <span>当前固件版本</span>
+          <strong id="onlineCurVer">读取中…</strong>
+        </div>
         <p id="onlineUpdateStatus" role="status"></p>
         <p id="onlineUpdateNotes" class="hint" style="white-space:pre-wrap"></p>
         <div class="row" style="flex-wrap:wrap;gap:8px">
@@ -5095,15 +5256,66 @@ function touchInput() { holdSyncUntil = Date.now() + 1800; }
 const spkIds = ['eq_spk_bass','eq_spk_warm','eq_spk_body','eq_spk_clear','eq_spk_pres','eq_spk_air'];
 const micIds = ['eq_mic_bass','eq_mic_warm','eq_mic_body','eq_mic_clear','eq_mic_pres','eq_mic_air'];
 
+const GAIN_DB_CFG = {
+  txgain:    { minRaw: 1, maxRaw: 255, minDb: -24, maxDb: 24, allowOff: false },
+  ntxgain:   { minRaw: 1, maxRaw: 255, minDb: -24, maxDb: 24, allowOff: false },
+  bgtx:      { minRaw: 0, maxRaw: 64,  minDb: -24, maxDb: 12, allowOff: true, offSlider: -25 },
+  gain:      { minRaw: 1, maxRaw: 255, minDb: -24, maxDb: 24, allowOff: false },
+  rxnetgain: { minRaw: 0, maxRaw: 255, minDb: -24, maxDb: 24, allowOff: true, offSlider: -25 }
+};
+
+function rawToGainDb(id, raw) {
+  const cfg = GAIN_DB_CFG[id];
+  if (!cfg) return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return cfg.allowOff ? null : cfg.minDb;
+  const db = Math.round(20 * Math.log10(n / 16));
+  return Math.max(cfg.minDb, Math.min(cfg.maxDb, db));
+}
+
+function gainDbToRaw(id, db) {
+  const cfg = GAIN_DB_CFG[id];
+  if (!cfg) return 16;
+  if (db === null) return cfg.allowOff ? 0 : Math.max(1, cfg.minRaw);
+  const clamped = Math.max(cfg.minDb, Math.min(cfg.maxDb, Math.round(db)));
+  const raw = Math.round(16 * Math.pow(10, clamped / 20));
+  return Math.max(cfg.allowOff ? 1 : cfg.minRaw, Math.min(cfg.maxRaw, raw));
+}
+
+function fmtGainDb(db) {
+  if (db === null) return '关闭';
+  const n = Math.round(Number(db) || 0);
+  return (n > 0 ? '+' : '') + n + ' dB';
+}
+
+function sliderValToGainDb(id, sliderVal) {
+  const cfg = GAIN_DB_CFG[id];
+  const n = Math.round(Number(sliderVal));
+  if (cfg && cfg.allowOff && n <= cfg.offSlider) return null;
+  return cfg ? Math.max(cfg.minDb, Math.min(cfg.maxDb, n)) : n;
+}
+
+function gainDbToSliderVal(id, db) {
+  const cfg = GAIN_DB_CFG[id];
+  if (db === null) return cfg && cfg.allowOff ? cfg.offSlider : (cfg ? cfg.minDb : -24);
+  return cfg ? Math.max(cfg.minDb, Math.min(cfg.maxDb, Math.round(db))) : Math.round(db);
+}
+
+function parseGainDbInput(id, text) {
+  const cfg = GAIN_DB_CFG[id];
+  if (!cfg) return { ok: false };
+  const s = String(text || '').trim().toLowerCase().replace(/db$/i, '').trim();
+  if (!s) return { ok: false };
+  if (cfg.allowOff && (s === '关闭' || s === '关' || s === 'off')) return { ok: true, db: null };
+  if (!/^[+-]?\d+(?:\.\d+)?$/.test(s)) return { ok: false };
+  const n = Math.round(Number(s));
+  if (!Number.isFinite(n)) return { ok: false };
+  return { ok: true, db: Math.max(cfg.minDb, Math.min(cfg.maxDb, n)) };
+}
+
 function fmtSlider(id, v) {
-  if (id === 'micgain') return (v * 6) + 'dB';
-  if (id === 'txgain' || id === 'ntxgain' || id === 'bgtx' || id === 'gain' || id === 'rxnetgain') {
-    const n = Number(v);
-    if (!(n > 0)) return '关闭 (0×)';
-    const mult = n / 16;
-    const db = 20 * Math.log10(mult);
-    return mult.toFixed(2) + '× (' + (db >= 0 ? '+' : '') + db.toFixed(1) + ' dB)';
-  }
+  if (id === 'micgain') return '+' + (v * 6) + ' dB';
+  if (GAIN_DB_CFG[id]) return fmtGainDb(sliderValToGainDb(id, v));
   if (id.indexOf('eq_') === 0) return (v > 0 ? '+' + v : v) + 'dB';
   return v;
 }
@@ -5206,18 +5418,76 @@ const R = [
   ['eq_mic_pres','eq_mic_presV'], ['eq_mic_air','eq_mic_airV']
 ];
 
+function syncGainUi(id, db) {
+  const el = $(id), inp = $(id + 'In'), valEl = $(id + 'V');
+  const txt = fmtGainDb(db);
+  if (el && document.activeElement !== el) el.value = String(gainDbToSliderVal(id, db));
+  if (inp && document.activeElement !== inp) inp.value = txt;
+  if (valEl) valEl.textContent = txt;
+}
+
 for (const [id, vid] of R) {
   const e = $(id);
   if (!e) continue;
-  e.addEventListener('input', () => {
-    touchInput();
-    $(vid).textContent = fmtSlider(id, e.value);
-    if (id.indexOf('eq_') === 0) updateEqCurve();
-  });
-  e.addEventListener('change', () => {
-    touchInput();
-    cmd(id, e.value);
-  });
+  if (GAIN_DB_CFG[id]) {
+    const inp = $(id + 'In');
+    e.addEventListener('input', () => {
+      touchInput();
+      const db = sliderValToGainDb(id, e.value);
+      const txt = fmtGainDb(db);
+      if (inp) inp.value = txt;
+      if ($(vid)) $(vid).textContent = txt;
+    });
+    e.addEventListener('change', () => {
+      touchInput();
+      const db = sliderValToGainDb(id, e.value);
+      const raw = gainDbToRaw(id, db);
+      const appliedDb = rawToGainDb(id, raw);
+      syncGainUi(id, appliedDb);
+      cmd(id, raw);
+    });
+    if (inp) {
+      let lastCommittedText = null;
+      const commitGainInput = () => {
+        touchInput();
+        if (lastCommittedText === inp.value) return;
+        const parsed = parseGainDbInput(id, inp.value);
+        if (!parsed.ok) {
+          const curDb = sliderValToGainDb(id, e.value);
+          inp.value = fmtGainDb(curDb);
+          lastCommittedText = inp.value;
+          return;
+        }
+        const raw = gainDbToRaw(id, parsed.db);
+        const appliedDb = rawToGainDb(id, raw);
+        e.value = String(gainDbToSliderVal(id, appliedDb));
+        inp.value = fmtGainDb(appliedDb);
+        lastCommittedText = inp.value;
+        if ($(vid)) $(vid).textContent = fmtGainDb(appliedDb);
+        cmd(id, raw);
+      };
+      inp.addEventListener('focus', () => { touchInput(); lastCommittedText = null; inp.select(); });
+      inp.addEventListener('keydown', ev => {
+        if (ev.key === 'Enter') { ev.preventDefault(); commitGainInput(); inp.blur(); }
+        else if (ev.key === 'Escape') { inp.value = fmtGainDb(sliderValToGainDb(id, e.value)); lastCommittedText = inp.value; inp.blur(); }
+      });
+      inp.addEventListener('change', commitGainInput);
+      inp.addEventListener('blur', () => {
+        const parsed = parseGainDbInput(id, inp.value);
+        inp.value = parsed.ok ? fmtGainDb(rawToGainDb(id, gainDbToRaw(id, parsed.db))) : fmtGainDb(sliderValToGainDb(id, e.value));
+      });
+    }
+  } else {
+    e.addEventListener('input', () => {
+      touchInput();
+      $(vid).textContent = fmtSlider(id, e.value);
+      if (id.indexOf('eq_') === 0) updateEqCurve();
+    });
+    e.addEventListener('change', () => {
+      touchInput();
+      cmd(id, e.value);
+    });
+  }
 }
 
 /* The four function keys are remappable: one table, pushed as fp_key0..fp_key3. */
@@ -5607,12 +5877,11 @@ function renderRadio(r) {
   document.querySelectorAll('[data-fstep]').forEach(b => {
     b.disabled = !selected || Math.abs(Number(b.dataset.fstep) * 1000000 / grid - Math.round(Number(b.dataset.fstep) * 1000000 / grid)) > 0.000001;
   });
-  $('rfVfoBand').textContent = selected ? r.band + ' ' + r.min + '–' + r.max + ' MHz · TRANSCEIVER VFO' : '模块频段待确认';
+  $('rfVfoBand').textContent = selected ? r.band + ' · ' + r.min + '–' + r.max + ' MHz' : '模块频段待确认';
   $('rfRange').textContent = selected ? r.min + '–' + r.max + ' MHz' : '模块频段待确认';
-  $('rfModeCode').textContent = 'MODE 00 · ' + (selected ? r.band : 'RF');
-  $('rfPhysical').textContent = r.ready ? r.band + ' 物理发射' : '射频待设置';
+  $('rfModeCode').textContent = selected ? r.band : 'RF';
+  $('rfPhysical').textContent = r.ready ? r.band + ' 就绪' : '射频待设置';
   $('rfPhysical').className = 'tag-chip' + (r.ready ? ' live' : '');
-  $('rfAntenna').textContent = (selected ? r.model : 'SA818S') + ' 射频天线';
   $('rfStatus').textContent = r.ready ? (r.model + ' · 射频就绪') :
     !selected ? '射频待设置：请先确认安装的模块频段。' :
     !r.compatible ? '射频待设置：请填写并提交本频段收发频率；旧配置和信道仍保留。' :
@@ -6659,6 +6928,12 @@ async function refresh() {
     window.HMEqPresets?.observe(s);
     useClockDevice(s.device_id);
     window.ORLCollapse?.useDevice?.(s.device_id);
+    if (s.build && s.build.version) {
+      const fwText = s.build.date ? (s.build.version + ' · ' + s.build.date) : s.build.version;
+      if ($('otaCurVer')) $('otaCurVer').textContent = fwText;
+      if ($('onlineCurVer')) $('onlineCurVer').textContent = fwText;
+      window.ORLCollapse?.setMeta?.('ota_reset', '当前 ' + s.build.version);
+    }
     renderRelay(s);
     $('speakerBridgeState').hidden = !s.bridge?.keyed;
     if (window.HMDeviceName) window.HMDeviceName.accept(s);
@@ -6806,7 +7081,7 @@ async function refresh() {
       s.freq.ctcss_tx, s.freq.ctcss_rx, s.freq.power,
       radio.band, radio.compatible, radio.ready,
       s.eq_spk.join(','), s.eq_mic.join(','),
-      s.txgain, s.ntxgain, s.bgtx, s.gain, s.cvol,
+      s.txgain, s.ntxgain, s.bgtx, s.gain, s.rxnetgain, s.txpre, s.cvol,
       s.intercom.mode, s.intercom.room, s.intercom.broker,
       s.tail ? s.tail.modes : '',
       s.fp ? s.fp.act.join(',') : ''
@@ -6825,12 +7100,12 @@ async function refresh() {
       }
       setVal('sq', 'sqV', s.freq.sq);
       setVal('vol', 'volV', s.freq.vol);
-      setVal('txgain', 'txgainV', s.txgain);
-      setVal('ntxgain', 'ntxgainV', s.ntxgain);
-      setVal('bgtx', 'bgtxV', s.bgtx);
-      setVal('gain', 'gainV', s.gain);
+      syncGainUi('txgain', rawToGainDb('txgain', s.txgain));
+      syncGainUi('ntxgain', rawToGainDb('ntxgain', s.ntxgain));
+      syncGainUi('bgtx', rawToGainDb('bgtx', s.bgtx));
+      syncGainUi('gain', rawToGainDb('gain', s.gain));
       if (document.activeElement !== $('txpre')) { $('txpre').checked = !!s.txpre; }
-      setVal('rxnetgain', 'rxnetgainV', s.rxnetgain);
+      syncGainUi('rxnetgain', rawToGainDb('rxnetgain', s.rxnetgain));
 
       /* Front-panel key mapping: never overwrite the dropdown the operator is
        * looking at, same rule the sliders follow. */
@@ -7012,7 +7287,7 @@ refresh();
         body.hidden = !open;
         root.classList.toggle('is-open', open);
         btn.setAttribute('aria-expanded', String(open));
-        chev.textContent = open ? '▾' : '▸';
+        chev.textContent = '▸';
         if (!metaSpan.dataset.customMeta) metaSpan.textContent = open ? '点击收起' : (opts.meta || '点击展开');
       }
     });
@@ -7067,7 +7342,7 @@ refresh();
         statBody.hidden = !open;
         statBtn.setAttribute('aria-expanded', String(open));
         const chev = statBtn.querySelector('.orl-collapse-chev');
-        if (chev) chev.textContent = open ? '▾' : '▸';
+        if (chev) chev.textContent = '▸';
         if (statMeta) statMeta.textContent = open ? '点击收起' : '点击展开';
       }
     });
@@ -7353,7 +7628,14 @@ refresh();
     if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min || !Number.isFinite(val)) return;
     const pct = Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100));
     el.style.setProperty('--pct', pct.toFixed(2) + '%');
-    if (min < 0 && max > 0) {
+    const gainCfg = typeof GAIN_DB_CFG !== 'undefined' && GAIN_DB_CFG[el.id];
+    if (gainCfg && gainCfg.allowOff && val <= gainCfg.offSlider) {
+      const zeroPct = ((0 - min) / (max - min)) * 100;
+      el.dataset.bipolar = '1';
+      el.style.setProperty('--zero', zeroPct.toFixed(2) + '%');
+      el.style.setProperty('--fill-a', '0%');
+      el.style.setProperty('--fill-b', '0%');
+    } else if (min < 0 && max > 0) {
       const zeroPct = ((0 - min) / (max - min)) * 100;
       el.dataset.bipolar = '1';
       el.style.setProperty('--zero', zeroPct.toFixed(2) + '%');
@@ -7365,8 +7647,8 @@ refresh();
     }
   }
   function rangeValBadge(el) {
-    const row = el.closest('.row, .eq-col');
-    return row ? row.querySelector('.val') : null;
+    const row = el.closest('.row, .eq-col, .gain-item');
+    return row ? row.querySelector('.val, .gain-db-input') : null;
   }
   const allRanges = [...document.querySelectorAll('input[type="range"]')];
   allRanges.forEach(el => {

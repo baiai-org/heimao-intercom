@@ -114,26 +114,27 @@ import java.util.Date
         if(s.connected && s.status.value("bridge.keyed")=="1") {
             Text("桥接发射中 · 共享音频输出",color=amber,style=MaterialTheme.typography.bodySmall)
         }
-        Text("发射路径增益（每条线独立）",color=blue,style=MaterialTheme.typography.titleSmall)
-        Parameter(manager,p,s,"txgain","本机麦克风 → 射频／网络",s.status.value("txgain"),hint="机身麦克风数字增益，16 = 1×")
-        Parameter(manager,p,s,"ntxgain","手机/网络语音 → 射频",s.status.value("ntxgain"),hint="只影响 App/网页发话；16 = 1 倍")
-        Parameter(manager,p,s,"bgtx","网络桥接 → 射频重发",s.status.value("bgtx"),hint="只影响模拟↔网络转发；16 = 1 倍，0 = 关闭")
-        Parameter(manager,p,s,"gain","射频 → 喇叭",s.status.value("gain"),hint="只影响本机喇叭这条接收路；16 = 1 倍")
-        Parameter(manager,p,s,"rxnetgain","射频 → 网络",s.status.value("rxnetgain"),hint="只影响推给 App/浏览器的音量；64 = +12 dB")
+        Text("发射与接收路径高级增益",color=blue,style=MaterialTheme.typography.titleSmall)
+        GainDbParameter(manager,p,s,"txgain","本机麦克风 → 射频／网络",s.status.value("txgain"))
+        GainDbParameter(manager,p,s,"ntxgain","手机/网络语音 → 射频",s.status.value("ntxgain"))
+        GainDbParameter(manager,p,s,"bgtx","网络桥接 → 射频重发",s.status.value("bgtx"))
+        GainDbParameter(manager,p,s,"gain","射频 → 本机喇叭",s.status.value("gain"))
+        GainDbParameter(manager,p,s,"rxnetgain","射频 → 手机/网页",s.status.value("rxnetgain"))
         Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().padding(vertical=6.dp)) {
             Column(Modifier.weight(1f)) {
                 Text("发射预加重",style=MaterialTheme.typography.bodyLarge)
-                Text("+6 dB/倍频程（1.2 kHz 起）；对端是商业手台时保持开启",color=secondary,style=MaterialTheme.typography.bodySmall)
+                Text("对端为商业手台时建议开启",color=secondary,style=MaterialTheme.typography.bodySmall)
             }
             LiquidSwitch(checked=s.status.value("txpre")=="1",
                 onCheckedChange={on->if(s.connected&&!s.maintenance)manager.action(p.id){set("txpre",if(on)"1" else "0")}},
                 enabled=s.connected&&!s.maintenance,activeColor=blue)
         }
         Text("上次发射峰值：送入 "+s.status.value("sdr.rawpk")+" / 送出 "+s.status.value("sdr.outpk")+
-             " / 削顶 "+s.status.value("sdr.clip")+"（满刻度 32767，发一次话后刷新）",
+             " / 削顶 "+s.status.value("sdr.clip"),
              color=secondary,style=MaterialTheme.typography.bodySmall)
         Text("板载麦克风前级",color=blue,style=MaterialTheme.typography.titleSmall)
-        Parameter(manager,p,s,"micgain","板载麦克风增益档位",s.status.value("micgain"),hint="每档 6 dB，存 NVS")
+        Parameter(manager,p,s,"micgain","板载麦克风增益",s.status.value("micgain"),
+            (0..7).map{it.toString() to RadioUiRules.formatGainDb(it * 6)})
         Parameter(manager,p,s,"adcvol","板载 ADC 音量",s.status.value("adcvol"))
         Text("手机收听音量由系统媒体音量键调整。",color=secondary)
     }

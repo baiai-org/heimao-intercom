@@ -1175,6 +1175,34 @@
   }
 
   const sizeButtons = [...root.querySelectorAll('[data-size]')];
+  const plotEl = root.querySelector('.spectrum-plot');
+  let pipBar = null;
+  if (plotEl) {
+    pipBar = document.createElement('div');
+    pipBar.className = 'spectrum-pip-bar';
+    pipBar.innerHTML =
+      '<button type="button" data-pip-view="surface" aria-pressed="true">3D</button>' +
+      '<button type="button" data-pip-view="waterfall" aria-pressed="false">瀑布</button>' +
+      '<button type="button" data-pip-close="1" title="返回面板">返回</button>';
+    plotEl.append(pipBar);
+    for (const b of pipBar.querySelectorAll('[data-pip-view]')) {
+      b.addEventListener('click', () => {
+        const target = buttons.find(x => x.dataset.view === b.dataset.pipView);
+        if (target) target.click();
+      });
+    }
+    pipBar.querySelector('[data-pip-close]')?.addEventListener('click', () => { void setSize('normal'); });
+  }
+  function syncPipViewButtons() {
+    if (!pipBar) return;
+    for (const b of pipBar.querySelectorAll('[data-pip-view]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.pipView === active));
+    }
+  }
+  for (const button of buttons) {
+    button.addEventListener('click', syncPipViewButtons);
+  }
+  syncPipViewButtons();
   function updateSizeButtons() {
     root.dataset.size = sizeMode;
     for (const btn of sizeButtons) {
@@ -1231,7 +1259,7 @@
     } else if (next === 'float') {
       if (window.documentPictureInPicture?.requestWindow) {
         try {
-          const win = await window.documentPictureInPicture.requestWindow({ width: 540, height: 320 });
+          const win = await window.documentPictureInPicture.requestWindow({ width: 520, height: 290 });
           for (const st of document.querySelectorAll('style')) {
             const copy = win.document.createElement('style');
             copy.textContent = st.textContent;
@@ -1240,13 +1268,16 @@
           const curTheme = document.body.dataset.theme || 'light';
           win.document.documentElement.dataset.theme = curTheme;
           win.document.body.dataset.theme = curTheme;
-          win.document.body.style.cssText = 'margin:0;background:var(--bg-1,#ffffff);color:var(--fg,#1d1d1f);height:100vh;display:flex;flex-direction:column;';
+          win.document.body.style.cssText = 'margin:0;padding:0;background:#080e1c;color:#f5f5f7;width:100vw;height:100vh;overflow:hidden;display:flex;flex-direction:column;';
           pipPlaceholder = document.createElement('div');
-          pipPlaceholder.style.display = 'none';
+          pipPlaceholder.className = 'spectrum-pip-placeholder';
+          pipPlaceholder.innerHTML = '<span>频谱已在独立浮窗显示</span><button type="button" class="pri">收回频谱</button>';
+          pipPlaceholder.querySelector('button')?.addEventListener('click', () => { void setSize('normal'); });
           root.parentNode?.insertBefore(pipPlaceholder, root);
           win.document.body.append(root);
           pipWindow = win;
           root.dataset.size = 'docpip';
+          try { if (root.contains(win.document.activeElement)) win.document.activeElement.blur(); } catch (_) {}
           win.addEventListener('pagehide', () => {
             if (pipWindow === win) {
               closeDocPip();
@@ -1282,8 +1313,9 @@
           return;
         } catch (_) { closeVideoPip(); }
       }
-      /* Fallback: draggable & resizable in-page floating window */
+      /* Fallback: borderless draggable & resizable in-page plot-only floating window */
       root.dataset.size = 'float';
+      try { if (root.contains(document.activeElement)) document.activeElement.blur(); } catch (_) {}
     }
     sync();
   }
@@ -1302,24 +1334,26 @@
       void setSize('normal');
     }
   });
-  const headerEl = root.querySelector('header');
-  if (headerEl) {
-    headerEl.addEventListener('pointerdown', e => {
+  const dragTarget = plotEl || root.querySelector('header');
+  if (dragTarget) {
+    dragTarget.addEventListener('pointerdown', e => {
       if (root.dataset.size !== 'float' || e.target.closest('button,select,input')) return;
       const rect = root.getBoundingClientRect();
+      /* Leave bottom-right resize handle free */
+      if (e.clientX > rect.right - 18 && e.clientY > rect.bottom - 18) return;
       dragState = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
       root.style.right = 'auto'; root.style.bottom = 'auto';
       root.style.left = rect.left + 'px'; root.style.top = rect.top + 'px';
-      headerEl.setPointerCapture?.(e.pointerId);
+      dragTarget.setPointerCapture?.(e.pointerId);
     });
-    headerEl.addEventListener('pointermove', e => {
+    dragTarget.addEventListener('pointermove', e => {
       if (!dragState) return;
       const x = Math.max(0, Math.min(window.innerWidth - 120, e.clientX - dragState.dx));
       const y = Math.max(0, Math.min(window.innerHeight - 60, e.clientY - dragState.dy));
       root.style.left = x + 'px'; root.style.top = y + 'px';
     });
-    headerEl.addEventListener('pointerup', () => { dragState = null; });
-    headerEl.addEventListener('pointercancel', () => { dragState = null; });
+    dragTarget.addEventListener('pointerup', () => { dragState = null; });
+    dragTarget.addEventListener('pointercancel', () => { dragState = null; });
   }
   updateSizeButtons();
 

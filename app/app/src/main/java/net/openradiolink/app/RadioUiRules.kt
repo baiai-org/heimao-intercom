@@ -2,9 +2,93 @@ package net.openradiolink.app
 
 import java.math.BigDecimal
 import java.math.RoundingMode
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import org.json.JSONObject
 
+internal data class GainSpec(
+    val minRaw: Int,
+    val maxRaw: Int,
+    val minDb: Int,
+    val maxDb: Int,
+    val allowOff: Boolean,
+)
+
 internal object RadioUiRules {
+    const val RF_RSSI_DBM_OFFSET = -137
+
+    private val gainSpecs = mapOf(
+        "txgain" to GainSpec(1, 255, -24, 24, false),
+        "ntxgain" to GainSpec(1, 255, -24, 24, false),
+        "bgtx" to GainSpec(0, 64, -24, 12, true),
+        "gain" to GainSpec(1, 255, -24, 24, false),
+        "rxnetgain" to GainSpec(0, 255, -24, 24, true),
+    )
+
+    fun gainSpec(key: String): GainSpec? = gainSpecs[key]
+
+    fun rawToGainDb(key: String, raw: Int): Int? {
+        val spec = gainSpecs[key] ?: return 0
+        if (raw <= 0) return if (spec.allowOff) null else spec.minDb
+        return (20.0 * log10(raw / 16.0)).roundToInt().coerceIn(spec.minDb, spec.maxDb)
+    }
+
+    fun gainDbToRaw(key: String, db: Int?): Int {
+        val spec = gainSpecs[key] ?: return 16
+        if (db == null) return if (spec.allowOff) 0 else spec.minRaw.coerceAtLeast(1)
+        val clamped = db.coerceIn(spec.minDb, spec.maxDb)
+        val raw = (16.0 * 10.0.pow(clamped / 20.0)).roundToInt()
+        return raw.coerceIn(if (spec.allowOff) 1 else spec.minRaw, spec.maxRaw)
+    }
+
+    fun formatGainDb(db: Int?): String = when {
+        db == null -> "关闭"
+        db > 0 -> "+$db dB"
+        else -> "$db dB"
+    }
+
+    fun displayGainDb(key: String, value: String): String {
+        val raw = value.toIntOrNull() ?: return "等待更新"
+        if (key == "micgain") return formatGainDb(raw * 6)
+        if (key !in gainSpecs) return value
+        return formatGainDb(rawToGainDb(key, raw))
+    }
+
+    /** Returns Pair(valid, dbOrNullForOff). */
+    fun parseGainDbInput(key: String, text: String): Pair<Boolean, Int?> {
+        val spec = gainSpecs[key] ?: return false to null
+        val cleaned = text.trim().lowercase().removeSuffix("db").trim()
+        if (cleaned.isEmpty()) return false to null
+        if (spec.allowOff && (cleaned == "关闭" || cleaned == "关" || cleaned == "off")) {
+            return true to null
+        }
+        val num = cleaned.toDoubleOrNull() ?: return false to null
+        if (!num.isFinite()) return false to null
+        return true to num.roundToInt().coerceIn(spec.minDb, spec.maxDb)
+    }
+
+    fun effectiveRssi(connected: Boolean, activity: RadioActivitySample?, live: JSONObject, status: JSONObject): Int? {
+        if (!connected) return null
+        val candidates = listOf(
+            activity?.rssi,
+            (live.opt("rssi") as? Number)?.toInt(),
+            (status.opt("rssi") as? Number)?.toInt(),
+        )
+        return candidates.firstOrNull { it != null && it >= 0 }
+    }
+
+    fun formatRfDbm(rssi: Int?, transmitting: Boolean): String {
+        if (transmitting) return "TX"
+        if (rssi == null || rssi < 0) return "-- dBm"
+        return "${rssi + RF_RSSI_DBM_OFFSET} dBm"
+    }
+
+    fun rfMeterFraction(rssi: Int?, transmitting: Boolean): Float {
+        if (transmitting || rssi == null || rssi < 0) return 0f
+        return (rssi / 120f).coerceIn(0f, 1f)
+    }
+
     fun txTimeoutSeconds(radio: JSONObject): Int? {
         val seconds = radio.opt("tx_timeout_s") as? Number ?: return null
         return seconds.toInt().takeIf { it in 5..600 && it.toDouble() == seconds.toDouble() }
@@ -39,7 +123,7 @@ internal object RadioUiRules {
         if (key == "tx_timeout_s" && (value.length !in 1..3 || value.any { it !in '0'..'9' } || value.toIntOrNull() !in 5..600)) {
             return "请输入 5–600 的整数秒"
         }
-        val range=when(key){"sq"->0..8;"vol"->1..8;"spk_vol"->0..7;"gain","txgain","ntxgain"->1..255;"bgtx"->0..64;"micgain"->0..7;"adcvol"->0..255;"ix_room"->1000..9999;else->if(key.startsWith("eq_"))-12..6 else null}
+        val range=when(key){"sq"->0..8;"vol"->1..8;"spk_vol"->0..7;"gain","txgain","ntxgain"->1..255;"bgtx"->0..64;"rxnetgain"->0..255;"micgain"->0..7;"adcvol"->0..255;"ix_room"->1000..9999;else->if(key.startsWith("eq_"))-12..6 else null}
         return if(range!=null && value.toIntOrNull()?.let{it in range}!=true)"请输入 ${range.first}–${range.last} 的整数" else null
     }
 }

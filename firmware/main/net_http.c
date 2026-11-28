@@ -2565,12 +2565,23 @@ static esp_err_t h_set(httpd_req_t *req)
         (void)bridge_set_chan(0);
         (void)netcom_set_room(NETCOM_ROOM_MIN);
         (void)netcom_set_broker("127.0.0.1:1883");
+        (void)netcom_set_credentials("", "");
+        (void)netcom_set_rf_tx(false);
+        (void)rx_guard_configure(1, "0,2000,7,7");
+        (void)rx_guard_configure(2, "0,2000,7,7");
+        (void)bridge_echo_configure(1, "0,200,300");
+        (void)bridge_echo_configure(2, "0,200,300");
+        (void)bridge_denoise_save_config(RF_DENOISE_LEVEL_OFF, DENOISE_CONFIG_MASK,
+                                         bridge_denoise_config().revision);
+        (void)tx_timeout_save(TX_TIMEOUT_DEFAULT_S, tx_timeout_seconds());
         ok = sa818_cfg_reset() == ESP_OK;
         bridge_apply();
         ESP_LOGW(TAG, "factory reset: radio waits for operator profile; band retained");
         voice_restore_defaults();
+        (void)eq_presets_reset();
         (void)tail_set(TAIL_OFF);
         (void)tail_modes_set(TAIL_MODE_ALL);
+        (void)tail_gain_db_set(TAIL_GAIN_DEFAULT_DB);
         netp2pnet_factory_reset();
         frontpanel_reset();
         ESP_LOGW(TAG, "panel defaults restored (WiFi credentials and saved "

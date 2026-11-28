@@ -122,15 +122,26 @@
     } catch (e) { note('重启未确认：'+e.message+'；请重新读取状态后再决定是否重试。',true); }
     finally { saving=false; setControls(); }
   }
+  function clearPanelLocalCache() {
+    try {
+      const toRemove = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith('heimao.panel.') || k === 'sdrMicId')) toRemove.push(k);
+      }
+      for (const k of toRemove) localStorage.removeItem(k);
+    } catch (_) {}
+  }
   async function factoryReset() {
     if (saving || waitingBoot || !current?.boot_id) return;
     const name=window._st?.custom_name || identity.custom_name || identity.device_id;
-    if (!confirm('彻底恢复「'+name+'」的出厂设置？\n将清空板上的 Wi-Fi、信道、尾音及其他设置。恢复后请连接手台配网热点。')) return;
+    if (!confirm('彻底恢复「'+name+'」的出厂设置？\n将清空板上的 Wi-Fi、信道、尾音及其他设置，并清除本浏览器保存的面板偏好。恢复后请连接手台配网热点。')) return;
     saving=true; setControls();
     try {
       await request('/api/maintenance',{op:'factory_reset',boot_id:current.boot_id});
+      clearPanelLocalCache();
       waitingBoot=true;
-      note('恢复请求已接受。擦除校验完成后，手台将开启配网热点。');
+      note('恢复请求已接受，已清理本地面板缓存。擦除校验完成后，手台将开启配网热点。');
     } catch (e) {
       note('恢复请求未确认：'+e.message+'。若原地址断开，请查找手台配网热点。',true);
     } finally {

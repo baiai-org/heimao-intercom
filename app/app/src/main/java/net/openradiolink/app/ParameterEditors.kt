@@ -9,16 +9,178 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@Composable internal fun GainDbParameter(
+    manager: DeviceManager,
+    profile: DeviceProfile,
+    state: SessionView,
+    key: String,
+    label: String,
+    currentRaw: String,
+    hint: String = "",
+) {
+    val spec = RadioUiRules.gainSpec(key) ?: return
+    var open by remember(profile.id, key) { mutableStateOf(false) }
+    val display = RadioUiRules.displayGainDb(key, currentRaw)
+    SettingRow(label, display, enabled = state.connected && !state.maintenance) {
+        manager.pttUp(profile.id)
+        open = true
+    }
+    if (open) {
+        val initialDb = currentRaw.toIntOrNull()?.let { RadioUiRules.rawToGainDb(key, it) }
+        val minSlider = if (spec.allowOff) spec.minDb - 1 else spec.minDb
+        var sliderVal by remember(profile.id, key) {
+            mutableFloatStateOf((initialDb ?: minSlider).toFloat())
+        }
+        var inputText by remember(profile.id, key) {
+            mutableStateOf(RadioUiRules.formatGainDb(initialDb))
+        }
+        var error by remember { mutableStateOf("") }
+        var saving by remember { mutableStateOf(false) }
+        LaunchedEffect(state.connected, state.maintenance) {
+            if (!state.connected || state.maintenance) saving = false
+        }
+        val selectedDb: Int? = sliderVal.roundToInt().let { v ->
+            if (spec.allowOff && v <= minSlider) null else v.coerceIn(spec.minDb, spec.maxDb)
+        }
+        GlassModalBottomSheet(onDismissRequest = { if (!saving) open = false }) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(label, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    Text(
+                        RadioUiRules.formatGainDb(selectedDb),
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = blue,
+                    )
+                }
+                LiquidSlider(
+                    value = sliderVal,
+                    onValueChange = { next ->
+                        sliderVal = next
+                        val nextDb = next.roundToInt().let { v ->
+                            if (spec.allowOff && v <= minSlider) null else v.coerceIn(spec.minDb, spec.maxDb)
+                        }
+                        inputText = RadioUiRules.formatGainDb(nextDb)
+                        error = ""
+                    },
+                    valueRange = minSlider.toFloat()..spec.maxDb.toFloat(),
+                    steps = (spec.maxDb - minSlider - 1).coerceAtLeast(0),
+                    enabled = !saving,
+                    bipolarZero = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { next ->
+                            inputText = next
+                            error = ""
+                            val (valid, parsed) = RadioUiRules.parseGainDbInput(key, next)
+                            if (valid) {
+                                sliderVal = (parsed ?: minSlider).toFloat()
+                            }
+                        },
+                        label = { Text("增益（dB）") },
+                        placeholder = { Text(if (spec.allowOff) "+12 / -6 / 关闭" else "+12 / 0 / -6") },
+                        singleLine = true,
+                        isError = error.isNotBlank(),
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            sliderVal = 0f
+                            inputText = RadioUiRules.formatGainDb(0)
+                            error = ""
+                        },
+                        enabled = !saving,
+                    ) { Text("0 dB") }
+                    if (spec.allowOff) {
+                        OutlinedButton(
+                            onClick = {
+                                sliderVal = minSlider.toFloat()
+                                inputText = RadioUiRules.formatGainDb(null)
+                                error = ""
+                            },
+                            enabled = !saving,
+                        ) { Text("关闭") }
+                    }
+                }
+                Text(
+                    "范围 ${spec.minDb} dB ～ +${spec.maxDb} dB" + (if (spec.allowOff) "（支持关闭）" else "") +
+                        (if (hint.isNotBlank()) " · $hint" else ""),
+                    color = secondary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (error.isNotBlank()) Text(error, color = red)
+                Button(
+                    onClick = {
+                        val (valid, parsedDb) = RadioUiRules.parseGainDbInput(key, inputText)
+                        if (!valid) {
+                            error = if (spec.allowOff) {
+                                "请输入 ${spec.minDb}～+${spec.maxDb} dB 的数值或“关闭”"
+                            } else {
+                                "请输入 ${spec.minDb}～+${spec.maxDb} dB 的数值"
+                            }
+                            return@Button
+                        }
+                        val raw = RadioUiRules.gainDbToRaw(key, parsedDb)
+                        saving = true
+                        manager.action(profile.id) {
+                            try {
+                                set(key, raw.toString())
+                                manager.store.clearDraft(profile.id, key)
+                                withContext(Dispatchers.Main) {
+                                    open = false
+                                    manager.message("$label 已保存（${RadioUiRules.formatGainDb(RadioUiRules.rawToGainDb(key, raw))}）")
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                withContext(Dispatchers.Main) { error = e.message ?: "保存失败" }
+                                throw e
+                            } finally {
+                                withContext(Dispatchers.Main) { saving = false }
+                            }
+                        }
+                    },
+                    enabled = state.connected && !state.maintenance && !saving,
+                    shape = RoundedCornerShape(17.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                ) {
+                    Text(if (saving) "正在保存…" else "保存")
+                }
+            }
+        }
+    }
+}
+
 @Composable internal fun Parameter(manager:DeviceManager,profile:DeviceProfile,state:SessionView,key:String,label:String,current:String,
     options:List<Pair<String,String>> = emptyList(),hint:String="",secret:Boolean=false) {
     var open by remember(profile.id,key){mutableStateOf(false)}
-    val display=if(key=="txgain")RadioUiRules.displayGain(current) else current
+    val display=if(key=="txgain" || key=="ntxgain" || key=="bgtx" || key=="gain" || key=="rxnetgain" || key=="micgain") RadioUiRules.displayGainDb(key,current) else current
     val value=if(secret){if(current.isBlank())"未设置" else "已设置"} else options.firstOrNull{it.first==current}?.second ?: display.ifBlank{"等待更新"}
     SettingRow(label,value,enabled=state.connected&&!state.maintenance){manager.pttUp(profile.id);open=true}
     if(open) {

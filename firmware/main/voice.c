@@ -4127,6 +4127,7 @@ void voice_restore_defaults(void)
     voice_set_gain(96);
     voice_set_tx_gain(HANDSET_TX_GAIN_DEFAULT);
     voice_set_net_tx_gain(254);
+    voice_set_bgtx(BGTX_DEFAULT);
     voice_set_net_rx_gain(16);
     voice_set_tx_preemph(true);
     voice_set_squelch_threshold(SQ_OPEN_COUNTS_DEF);

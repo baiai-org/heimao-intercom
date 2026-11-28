@@ -65,4 +65,44 @@ class RadioUiRulesTest {
         }
         assertNull(RadioUiRules.txTimeoutSeconds(JSONObject()))
     }
+    @Test fun gainDbConversionMatchesPanelAndSupportsOff() {
+        assertEquals("0 dB", RadioUiRules.displayGainDb("txgain", "16"))
+        assertEquals("+16 dB", RadioUiRules.displayGainDb("gain", "96"))
+        assertEquals("+24 dB", RadioUiRules.displayGainDb("ntxgain", "254"))
+        assertEquals("关闭", RadioUiRules.displayGainDb("bgtx", "0"))
+        assertEquals("+12 dB", RadioUiRules.displayGainDb("bgtx", "64"))
+        assertEquals("关闭", RadioUiRules.displayGainDb("rxnetgain", "0"))
+        assertEquals("+12 dB", RadioUiRules.displayGainDb("rxnetgain", "64"))
+        assertEquals("+24 dB", RadioUiRules.displayGainDb("micgain", "4"))
+        assertEquals("0 dB", RadioUiRules.displayGainDb("micgain", "0"))
+
+        assertEquals(16, RadioUiRules.gainDbToRaw("txgain", 0))
+        assertEquals(64, RadioUiRules.gainDbToRaw("rxnetgain", 12))
+        assertEquals(0, RadioUiRules.gainDbToRaw("bgtx", null))
+        assertEquals(1, RadioUiRules.gainDbToRaw("txgain", -24))
+        assertEquals(254, RadioUiRules.gainDbToRaw("txgain", 24))
+
+        assertEquals(true to 12, RadioUiRules.parseGainDbInput("txgain", "+12 dB"))
+        assertEquals(true to -6, RadioUiRules.parseGainDbInput("txgain", "-6"))
+        assertEquals(true to null, RadioUiRules.parseGainDbInput("bgtx", "关闭"))
+        assertEquals(false to null, RadioUiRules.parseGainDbInput("txgain", "关闭"))
+        assertNull(RadioUiRules.parameterError("rxnetgain", "0"))
+        assertNull(RadioUiRules.parameterError("rxnetgain", "255"))
+        assertNotNull(RadioUiRules.parameterError("rxnetgain", "256"))
+    }
+    @Test fun rfMeterUsesAt1846sBaselineAndTxOverride() {
+        assertEquals("-95 dBm", RadioUiRules.formatRfDbm(42, false))
+        assertEquals("TX", RadioUiRules.formatRfDbm(42, true))
+        assertEquals("-- dBm", RadioUiRules.formatRfDbm(null, false))
+        assertEquals("-- dBm", RadioUiRules.formatRfDbm(-1, false))
+        assertEquals(0.5f, RadioUiRules.rfMeterFraction(60, false), 0.001f)
+        assertEquals(0f, RadioUiRules.rfMeterFraction(60, true), 0.001f)
+        assertEquals(1f, RadioUiRules.rfMeterFraction(150, false), 0.001f)
+
+        val act = RadioActivitySample("1234abcd", 100, false, true, 0, true, rssi = 55)
+        assertEquals(55, RadioUiRules.effectiveRssi(true, act, JSONObject().put("rssi", 20), JSONObject().put("rssi", 10)))
+        assertEquals(20, RadioUiRules.effectiveRssi(true, null, JSONObject().put("rssi", 20), JSONObject().put("rssi", 10)))
+        assertEquals(10, RadioUiRules.effectiveRssi(true, null, JSONObject(), JSONObject().put("rssi", 10)))
+        assertNull(RadioUiRules.effectiveRssi(false, act, JSONObject().put("rssi", 20), JSONObject().put("rssi", 10)))
+    }
 }

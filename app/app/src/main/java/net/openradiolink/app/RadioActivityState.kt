@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 data class RadioActivitySample(
     val bootId:String, val sampleUs:Long, val transmit:Boolean, val receive:Boolean,
-    val mode:Int, val networkReady:Boolean,
+    val mode:Int, val networkReady:Boolean, val rssi:Int?=null,
 ) {
     companion object {
         fun parse(json:JSONObject,deviceId:String):RadioActivitySample? {
@@ -14,7 +14,8 @@ data class RadioActivitySample(
             val mode=json.optInt("ic_mode",-1)
             if(!boot.matches(Regex("[0-9a-fA-F]{8}")) || stamp<=0 || mode !in 0..2)return null
             if(listOf("tx_active","rx_active","net_ready").any{json.opt(it) !is Boolean})return null
-            return RadioActivitySample(boot,stamp,json.getBoolean("tx_active"),json.getBoolean("rx_active"),mode,json.getBoolean("net_ready"))
+            val rawRssi=(json.opt("rssi") as? Number)?.toInt()
+            return RadioActivitySample(boot,stamp,json.getBoolean("tx_active"),json.getBoolean("rx_active"),mode,json.getBoolean("net_ready"),rawRssi)
         }
     }
 }
@@ -36,7 +37,9 @@ data class RadioActivityState(
         return copy(sample=next,receivedAt=now,retiredBoots=(retiredBoots+previous.bootId).takeLast(16))
     }
     fun live(fallback:JSONObject):JSONObject = sample?.let {
-        JSONObject(fallback.toString()).put("ic_mode",it.mode).put("net_ready",it.networkReady)
+        JSONObject(fallback.toString()).put("ic_mode",it.mode).put("net_ready",it.networkReady).apply {
+            if (it.rssi != null) put("rssi", it.rssi)
+        }
     } ?: fallback
     fun fresh(now:Long)=sample!=null && now-receivedAt in 0..1500
 }

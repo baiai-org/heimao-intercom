@@ -225,6 +225,12 @@ import kotlin.math.roundToInt
                     }
                 }
 
+                // RF Signal Level Meter Card (24-segment bar + dBm, directly below VFO Hero Card)
+                RfLevelMeterCard(
+                    rssi = RadioUiRules.effectiveRssi(s.connected, s.activity.sample, s.live, s.status),
+                    transmitting = activity == RadioActivity.TRANSMIT,
+                )
+
                 // Bento 2 Shortcut Liquid Glass Cards
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PreviewShortcut("WORK MODE", "工作模式", modes.firstOrNull { it.first == modeCode }?.second ?: "等待更新", modeDot, Modifier.weight(1f)) { open("网络语音") }
@@ -498,6 +504,85 @@ import kotlin.math.roundToInt
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable private fun RfLevelMeterCard(rssi: Int?, transmitting: Boolean) {
+    val dark = LocalRadioDark.current
+    val reduced = LocalReducedMotion.current
+    val fraction = RadioUiRules.rfMeterFraction(rssi, transmitting)
+    val labelText = RadioUiRules.formatRfDbm(rssi, transmitting)
+    val count = 24
+    val lit = (fraction * count).roundToInt().coerceIn(0, count)
+    var peak by remember { mutableIntStateOf(0) }
+    LaunchedEffect(lit, reduced) {
+        if (reduced || lit >= peak) {
+            peak = lit
+        } else {
+            delay(200)
+            while (peak > lit) {
+                peak = (peak - 1).coerceAtLeast(lit)
+                delay(55)
+            }
+        }
+    }
+    val offColor = if (dark) Color.White.copy(alpha = 0.09f) else Color(0xFF0F172A).copy(alpha = 0.09f)
+    val okColor = green
+    val warnColor = amber
+    val highColor = red
+    val peakColor = if (dark) Color.White else blue
+    val valueColor = when {
+        transmitting -> highColor
+        rssi != null && rssi >= 0 -> blue
+        else -> secondary
+    }
+    GlassSurface(shape = RoundedCornerShape(16.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "射频电平 $labelText"
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                "RF LEVEL",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 0.5.sp,
+                color = secondary,
+            )
+            Canvas(Modifier.weight(1f).height(12.dp)) {
+                val gap = 2.dp.toPx()
+                val bw = ((size.width - gap * (count - 1)) / count).coerceAtLeast(1f)
+                val peakIdx = if (!reduced && peak > lit && peak > 0) peak - 1 else -1
+                val radius = CornerRadius(1.8.dp.toPx())
+                for (i in 0 until count) {
+                    val col = when {
+                        i == peakIdx -> peakColor
+                        i >= lit -> offColor
+                        i < 15 -> okColor
+                        i < 20 -> warnColor
+                        else -> highColor
+                    }
+                    drawRoundRect(col, Offset(i * (bw + gap), 0f), Size(bw, size.height), radius)
+                }
+            }
+            Text(
+                labelText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                color = valueColor,
+                modifier = Modifier.widthIn(min = 58.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }

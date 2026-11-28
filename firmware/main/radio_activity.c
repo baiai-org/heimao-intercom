@@ -8,6 +8,7 @@
 #include "netcom.h"
 #include "ptt.h"
 #include "radio_led.h"
+#include "sa818.h"
 
 static char s_boot[9];
 const char *radio_activity_boot_id(void) { return s_boot; }
@@ -33,14 +34,16 @@ uint32_t radio_activity_json(char *buf, size_t n)
     /* RF can be keyed by a bridge, and logical network TX can have RF off. */
     const bool tx = rf_tx || net_tx || ptt_get_state() == PTT_TX;
     const bool rx = rf_rx || net_rx;
+    const sa818_state_t *st = sa818_state();
+    const int rssi = st ? st->rssi : -1;
     snprintf(buf, n,
         "{\"type\":\"activity\",\"device_id\":\"%s\",\"boot_id\":\"%s\","
         "\"sample_us\":%" PRId64 ",\"rf_rx\":%s,\"rf_tx\":%s,\"net_rx\":%s,\"net_tx\":%s,"
-        "\"tx_active\":%s,\"rx_active\":%s,\"ic_mode\":%d,\"net_ready\":%s}",
+        "\"tx_active\":%s,\"rx_active\":%s,\"ic_mode\":%d,\"net_ready\":%s,\"rssi\":%d}",
         device_identity_id(), s_boot, sample_us,
         rf_rx ? "true" : "false", rf_tx ? "true" : "false",
         net_rx ? "true" : "false", net_tx ? "true" : "false",
-        tx ? "true" : "false", rx ? "true" : "false", mode, ready ? "true" : "false");
+        tx ? "true" : "false", rx ? "true" : "false", mode, ready ? "true" : "false", rssi);
     return (uint32_t)rf_rx | ((uint32_t)rf_tx << 1) | ((uint32_t)net_rx << 2) |
         ((uint32_t)net_tx << 3) | ((uint32_t)tx << 4) | ((uint32_t)rx << 5) |
         ((uint32_t)mode << 8) | ((uint32_t)ready << 16);

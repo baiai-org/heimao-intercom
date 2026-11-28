@@ -37,5 +37,9 @@ class RadioActivityStateTest {
         val live=timeline.live(JSONObject("""{"ic_mode":2,"net_ready":false,"rssi":50}"""))
         assertEquals(1,live.getInt("ic_mode"));assertTrue(live.getBoolean("net_ready"));assertEquals(50,live.getInt("rssi"))
         assertTrue(timeline.fresh(1600));assertFalse(timeline.fresh(1601))
+        val withRssi=RadioActivitySample.parse(frame(stamp=300).put("rssi",68),"board-A")!!
+        assertEquals(68,withRssi.rssi)
+        val liveWithRssi=RadioActivityState().accept(withRssi,200).live(JSONObject("""{"rssi":50}"""))
+        assertEquals(68,liveWithRssi.getInt("rssi"))
     }
 }
