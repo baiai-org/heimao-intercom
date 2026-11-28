@@ -3280,6 +3280,7 @@ button {
         <button id="sdrBeep" class="mini" title="播放 1 秒测试音">测试喇叭</button>
         <button id="sdrPtt" class="tx" disabled>● 点击发射 (PTT)</button>
       </div>
+      <div id="sdrWarn" role="status" style="display:none;font-size:11.5px;color:var(--rose);line-height:1.5;margin:0 0 6px;padding:4px 8px;border-radius:6px;background:rgba(217,38,32,.08)"></div>
       <div class="row" style="margin:0 0 6px;gap:8px;align-items:center">
         <span style="font-size:12px;color:var(--dim);white-space:nowrap">麦克风</span>
         <select id="sdrMic" style="flex:1 1 150px;min-width:0">
@@ -4300,6 +4301,9 @@ const SDR = {
   control: Promise.resolve(), session: Promise.resolve(), releasePending: Promise.resolve(true),
   txIdle: Promise.resolve(), keyId: 0, keyAck: null,
   sid: 0, activeTx: 0, txId: 0, stateRun: 0,
+  sessionEpoch: 0, opening: false, boardRel: false, boardTail: false,
+  releaseFailed: false, txQueuedStart: false, txQueueTimer: null, warnTimer: null,
+  micSpectrumActive: false,
   client: Math.floor(Math.random()*4294967294)+1,
 };
 /* Expose on window so external panel modules (rf_denoise.js, maintenance.js,
@@ -4309,6 +4313,155 @@ window.SDR = SDR;
 function sdrBadge(txt, cls) {
   $('sdrBadge').textContent = txt;
   $('sdrBadge').className = 'tag-chip' + (cls ? ' ' + cls : '');
+}
+function sdrWarn(msg, autoClearMs = 0) {
+  const el = $('sdrWarn');
+  if (!el) return;
+  if (SDR.warnTimer) { clearTimeout(SDR.warnTimer); SDR.warnTimer = null; }
+  el.textContent = msg || '';
+  el.style.display = msg ? '' : 'none';
+  if (msg && autoClearMs > 0) {
+    SDR.warnTimer = setTimeout(() => {
+      SDR.warnTimer = null;
+      if (el.textContent === msg) { el.textContent = ''; el.style.display = 'none'; }
+    }, autoClearMs);
+  }
+}
+function sdrNeedsRadio() {
+  const live = window._live;
+  if (live && typeof live.ic_mode === 'number') {
+    return live.ic_mode === 0 || !!live.rf_tx;
+  }
+  const st = window._st;
+  if (st?.intercom && typeof st.intercom.mode === 'number') {
+    if (st.intercom.mode === 0) return true;
+    return st.rf_tx === undefined ? true : !!st.rf_tx;
+  }
+  return true;
+}
+function sdrNetworkBlocked() {
+  const live = window._live;
+  return !!(live && typeof live.ic_mode === 'number' && live.ic_mode >= 1 && live.net_ready === false);
+}
+function sdrSyncSpectrumContext() {
+  const st = window._st, live = window._live;
+  const mode = typeof live?.ic_mode === 'number' ? live.ic_mode : (st?.intercom?.mode ?? 0);
+  const rfTx = typeof live?.rf_tx === 'boolean' ? live.rf_tx : (mode === 0);
+  const rxSrc = st?.sdr?.rx_source;
+  const rxLabel = rxSrc === 'rf' ? '浏览器收听 · 射频来话'
+    : rxSrc === 'network' ? (mode === 1 ? '浏览器收听 · P2P 来话' : '浏览器收听 · MQTT 来话')
+    : '浏览器收听';
+  const txLabel = mode === 0 ? '浏览器发射 · 本机射频'
+    : rfTx ? (mode === 1 ? '浏览器发射 · P2P + 射频' : '浏览器发射 · MQTT + 射频')
+    : (mode === 1 ? '浏览器发射 · 公网直连' : '浏览器发射 · 网络中继');
+  sdrSpectrum('setBrowserContext', { rxLabel, rxIdleLabel: '浏览器收听 · 守听待机', txLabel });
+}
+function sdrCancelQueuedStart() {
+  SDR.txQueuedStart = false;
+  if (SDR.txQueueTimer) { clearTimeout(SDR.txQueueTimer); SDR.txQueueTimer = null; }
+}
+function syncSdrPttUi() {
+  const b = $('sdrPtt');
+  if (!b) return;
+  if (SDR.ptt || SDR.keyed || SDR.keyPending || SDR.txFlush) return;
+  b.className = 'tx';
+  if (!SDR.on) {
+    b.disabled = true;
+    setPttLabel(b, '● 点击发射 (PTT)');
+    b.title = '请先开启浏览器通联';
+    return;
+  }
+  if (!sdrOnline()) {
+    b.disabled = true;
+    setPttLabel(b, '音频通道连接中…');
+    b.title = '正在建立音频通道，连接成功后即可发射';
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    b.disabled = true;
+    setPttLabel(b, '● 点击发射 (需 HTTPS)');
+    b.title = '浏览器麦克风需要 HTTPS，请从面板 HTTPS 入口打开';
+    return;
+  }
+  if (SDR.txQueuedStart) {
+    b.disabled = false;
+    setPttLabel(b, '尾音收尾中 · 自动起发（点击取消）');
+    b.title = '点击取消排队发射';
+    return;
+  }
+  if (SDR.boardRel) {
+    b.disabled = false;
+    setPttLabel(b, '尾音收尾中 · 点击排队发射');
+    b.title = '上次发射尾音正在收尾，点击后将在尾音结束时自动起发';
+    return;
+  }
+  b.disabled = false;
+  setPttLabel(b, '● 点击发射 (PTT)');
+  if (sdrNeedsRadio() && (!window._radio || !window._radio.ready)) {
+    b.title = '射频待设置：请先确认模块频段并提交收发频率';
+  } else if (sdrNetworkBlocked()) {
+    b.title = window._live?.ic_mode === 2 ? '中继未就绪 · 请检查服务器连接' : '公网直连未就绪 · 请检查对端连接';
+  } else {
+    b.title = '';
+  }
+}
+function sdrNoteBoardRel(rel, tail) {
+  if (typeof rel !== 'boolean') return;
+  SDR.boardRel = rel;
+  if (typeof tail === 'boolean') SDR.boardTail = tail;
+  if (!rel && SDR.txQueuedStart && SDR.on && !SDR.ptt && !SDR.keyed && !SDR.keyPending) {
+    sdrCancelQueuedStart();
+    void sdrPttDown();
+    return;
+  }
+  syncSdrPttUi();
+}
+function sdrQueueStartAfterTail() {
+  if (!SDR.on || SDR.ptt || SDR.keyed || SDR.txQueuedStart) return;
+  SDR.txQueuedStart = true;
+  sdrWarn('');
+  syncSdrPttUi();
+  const sid = SDR.sid, deadline = performance.now() + 1800;
+  const check = async () => {
+    SDR.txQueueTimer = null;
+    if (!SDR.txQueuedStart || !SDR.on || SDR.sid !== sid || SDR.ptt || SDR.keyed) return;
+    if (performance.now() >= deadline) {
+      sdrCancelQueuedStart();
+      syncSdrPttUi();
+      sdrWarn('上次尾音尚未结束，请稍后再点击发射', 4000);
+      return;
+    }
+    try {
+      const reply = await sdrRequest('/api/sdr_state?sid=' + sid, {}, 'state', 900);
+      if (!SDR.txQueuedStart || !SDR.on || SDR.sid !== sid || SDR.ptt || SDR.keyed) return;
+      if (!reply.on || reply.sid !== sid) { sdrApplyState(reply, sid); return; }
+      if (!reply.rel && !reply.ptt) {
+        SDR.boardRel = false; SDR.boardTail = false;
+        sdrCancelQueuedStart();
+        void sdrPttDown();
+        return;
+      }
+      SDR.boardRel = !!reply.rel; SDR.boardTail = !!reply.tail;
+    } catch (_) {}
+    if (SDR.txQueuedStart && SDR.on && SDR.sid === sid && !SDR.ptt && !SDR.keyed) {
+      SDR.txQueueTimer = setTimeout(check, 250);
+    }
+  };
+  SDR.txQueueTimer = setTimeout(check, 250);
+}
+function sdrFriendlyError(err) {
+  const raw = err?.name === 'NotAllowedError' ? 'NotAllowedError'
+    : err?.name === 'NotFoundError' ? 'NotFoundError'
+    : (err?.message || String(err || '未知错误'));
+  const map = {
+    NotAllowedError: '浏览器未授予麦克风权限，请在地址栏允许麦克风后再试',
+    NotFoundError: '未检测到可用麦克风设备',
+    busy: '手台或桥接正在占用发射，请稍后再试',
+    tail_pending: '上次发射尾音尚未结束，请稍后再试',
+    network_not_ready: '网络对讲未就绪，请检查中继或对端连接',
+    radio_not_ready: '射频模块未就绪，请先确认频段与收发频率',
+  };
+  return map[raw] || ('发射未启动：' + raw);
 }
 (function sdrHttpsEntry() {
   if (!window.isSecureContext) {
@@ -4596,6 +4749,7 @@ function sdrHttpPtt(on, tx = SDR.activeTx, sid = SDR.sid, epoch = SDR.txEpoch) {
     const reply = await sdrRequest('/api/sdr_ptt?on=' + (+on) + '&sid=' + sid + '&tx=' + tx + '&id=' + id,
       {keepalive: !on});
     const accepted = reply.sid === sid && reply.tx === tx && reply.id === id && reply.ptt === on;
+    if (reply.sid === sid && typeof reply.rel === 'boolean') sdrNoteBoardRel(reply.rel, reply.tail);
     if (accepted) {
       sdrAcceptTxAck(sid, tx, reply.pcm);
       if (on && SDR.txEpoch === epoch && Number.isFinite(reply.remaining_ms)) {
@@ -4747,7 +4901,7 @@ function sdrHttpStart() {
   if (SDR.tick) { clearInterval(SDR.tick); SDR.tick = null; }
   clearTimeout(SDR.wsOpening); SDR.wsOpening = null;
   if (ws) { try { ws.close(); } catch (e) {} }
-  sdrBadge('HTTP 兼容通道 · 收听中', 'live'); sdrReport('http');
+  sdrBadge('HTTP 兼容通道 · 收听中', 'live'); sdrReport('http'); syncSdrPttUi();
   sdrScheduleWsRetry();
   const run = ++SDR.rxRun;
   const sid = SDR.sid;
@@ -4813,7 +4967,7 @@ function sdrConnect(probe = false) {
     }
     SDR.wsEverOpened = true; SDR.wsRetryMs = 5000;
     clearTimeout(SDR.wsRetryTimer); SDR.wsRetryTimer = null;
-    sdrBadge('已连接 · 收听中', 'live'); sdrReport('open');
+    sdrBadge('已连接 · 收听中', 'live'); sdrReport('open'); syncSdrPttUi();
     if (SDR.tick) clearInterval(SDR.tick);
     SDR.tick = setInterval(tick, 50);
   };
@@ -4839,6 +4993,7 @@ function sdrConnect(probe = false) {
         sdrAcceptTxAck(reply.sid, reply.tx, reply.pcm);
         if (pending && pending.ws === ws && reply.id === pending.id &&
             reply.sid === pending.sid && reply.tx === pending.tx) {
+          if (typeof reply.rel === 'boolean') sdrNoteBoardRel(reply.rel, reply.tail);
           if (reply.ok !== true) sdrFinishAck(new Error(reply.reason || '手台端拒绝键控'));
           else {
             if (pending.on && Number.isFinite(reply.remaining_ms)) {
@@ -4917,6 +5072,15 @@ function sdrRxPreviewOn(on) {
   if (SDR.worklet) SDR.worklet.port.postMessage({type:'preview', id:SDR.rxPreview});
   if (SDR.fallback) SDR.fallback.setPreview(on);
 }
+function sdrMicPreviewOn(on) {
+  const node = SDR.micSp;
+  if (!node || !SDR.keyed) return;
+  const next = !!on;
+  if (node.spectrumPreview !== next) {
+    node.spectrumPreview = next;
+    node.port.postMessage({preview: next});
+  }
+}
 function sdrRxPush(pcm) {
   SDR.frames++;
   for (let i = 0; i < pcm.length; i++) SDR.peak = Math.max(SDR.peak, Math.abs(pcm[i]));
@@ -4931,17 +5095,26 @@ async function sdrToggle() {
   $('sdrBtn').disabled = true;
   try {
     if (SDR.on) { await sdrStop(); return; }
+    SDR.opening = true; SDR.sessionEpoch++;
+    sdrWarn(''); sdrCancelQueuedStart();
     /* AudioContext creation stays in the user's click gesture. */
     const ready = sdrRxStart();
     await Promise.all([sdrSession(true), ready]);
     SDR.on = true; SDR.http = false; SDR.frames = SDR.peak = SDR.txDrop = 0;
+    SDR.boardRel = SDR.boardTail = SDR.releaseFailed = false;
+    SDR.releasePending = Promise.resolve(true);
     SDR.rxStats = {ms: 0, underruns: 0, dropped: 0};
     SDR.rxConfirmedAt = -Infinity;
+    sdrSyncSpectrumContext();
     sdrSpectrum('listen', true, sdrRxPreviewOn);
-    $('sdrBtn').textContent = '关闭网络通联'; $('sdrPtt').disabled = false;
-    sdrBadge('连接中…'); sdrMicList(); sdrConnect(); sdrStateStart();
-  } catch (e) { log('网络通联开启失败: ' + e, 'err'); await sdrStop(); }
-  finally { $('sdrBtn').disabled = false; }
+    $('sdrBtn').textContent = '关闭浏览器通联';
+    sdrBadge('连接中…'); sdrMicList(); sdrConnect(); sdrStateStart(); syncSdrPttUi();
+  } catch (e) {
+    sdrWarn('开启浏览器通联失败：' + (e?.message || e), 6000);
+    log('网络通联开启失败: ' + e, 'err');
+    await sdrStop();
+  }
+  finally { SDR.opening = false; $('sdrBtn').disabled = false; }
 }
 function sdrSession(on) {
   /* Closing the old session precedes opening a new one. A stale tab can only
@@ -4963,13 +5136,16 @@ function sdrApplyState(reply, sid = SDR.sid) {
   if (!SDR.on || SDR.sid !== sid) return;
   if (reply.sid !== sid || !reply.on) {
     sdrPttUp(false); sdrStop(false);
+    sdrWarn('手台端浏览器音频会话已结束，请重新开启', 6000);
     log('手台端音频会话已结束，请重新开启网络通联', 'err'); return;
   }
+  if (typeof reply.rel === 'boolean') sdrNoteBoardRel(reply.rel, reply.tail);
   // A poll sent before key-on can report the preceding TX. Only a matching
   // transmission ID is authoritative for this press.
   if (SDR.keyed && reply.tx === SDR.activeTx && !reply.ptt) {
     SDR.txReason = reply.reason || 'board_stopped';
     sdrPttUp(false);
+    SDR.releaseFailed = false;
     SDR.releasePending = Promise.resolve(true);
     if (reply.reason === 'hold_limit') log('已达发射超时', 'good');
     else log('手台端已停止发射: ' + (reply.reason || 'released'), 'err');
@@ -4982,6 +5158,13 @@ function sdrApplyState(reply, sid = SDR.sid) {
         setPttLabel($('sdrPtt'), '■ 发射中 · 剩余 ' + Math.ceil(reply.remaining_ms / 1000) + ' 秒');
       }
     }
+  } else if (!SDR.ptt && !SDR.keyed && !SDR.keyPending && !reply.ptt && !reply.rel) {
+    if (SDR.releaseFailed) {
+      SDR.releaseFailed = false;
+      SDR.releasePending = Promise.resolve(true);
+      sdrWarn('');
+    }
+    syncSdrPttUi();
   }
 }
 function sdrStateStart() {
@@ -5040,7 +5223,10 @@ function sdrStateStart() {
   poll();
 }
 function sdrStop(notify = true) {
-  sdrPttUp(notify); SDR.on = false; SDR.http = false; SDR.rxRun++; SDR.stateRun++;
+  sdrCancelQueuedStart();
+  sdrPttUp(notify); SDR.on = false; SDR.http = false; SDR.opening = false;
+  SDR.sessionEpoch++; SDR.rxRun++; SDR.stateRun++;
+  SDR.boardRel = SDR.boardTail = SDR.releaseFailed = false;
   SDR.rxRequest?.abort(); SDR.rxRequest = null;
   sdrSpectrum('listen', false);
   sdrRxPreviewOn(false);
@@ -5057,7 +5243,7 @@ function sdrStop(notify = true) {
   if (SDR.worklet) SDR.worklet.disconnect();
   const ctx = SDR.ctx; SDR.ctx = SDR.sp = SDR.worklet = SDR.quiet = SDR.fallback = null;
   SDR.player = 'none'; if (ctx) ctx.close().catch(() => {});
-  $('sdrBtn').textContent = '开启网络通联'; $('sdrPtt').disabled = true; sdrBadge('已关闭');
+  $('sdrBtn').textContent = '开启浏览器通联'; sdrBadge('已关闭'); syncSdrPttUi();
   sdrFinishAck(new Error('网络通联已关闭'));
   if (!notify) { SDR.sid = 0; return Promise.resolve(); }
   return sdrSession(false).catch(e => log('关闭网络通联失败: ' + e, 'err'));
@@ -5066,13 +5252,29 @@ function sdrStop(notify = true) {
 async function sdrPttDown(ev) {
   if (ev) ev.preventDefault();
   if (!SDR.on || SDR.ptt) return;
-  if (!window._radio || !window._radio.ready) { log('射频待设置，请先确认模块和收发频率', 'err'); return; }
-  if (!sdrOnline()) { log('音频通道未连接', 'err'); return; }
+  sdrCancelQueuedStart();
+  sdrWarn('');
+  if (sdrNeedsRadio() && (!window._radio || !window._radio.ready)) {
+    const msg = '射频待设置，请先确认模块和收发频率';
+    sdrWarn(msg, 5000); log(msg, 'err'); return;
+  }
+  if (sdrNetworkBlocked()) {
+    const msg = window._live?.ic_mode === 2 ? '网络中继未就绪，请检查服务器连接' : '公网直连未就绪，请检查对端连接';
+    sdrWarn(msg, 5000); log(msg, 'err'); return;
+  }
+  if (!sdrOnline()) {
+    const msg = '音频通道正在连接，请稍候再试';
+    sdrWarn(msg, 4000); log(msg, 'err'); return;
+  }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    log('浏览器麦克风需要 HTTPS，请从面板 HTTPS 入口打开', 'err'); return;
+    const msg = '浏览器麦克风需要 HTTPS，请从面板 HTTPS 入口打开';
+    sdrWarn(msg, 6000); log(msg, 'err'); return;
+  }
+  if (SDR.boardRel) {
+    sdrQueueStartAfterTail();
+    return;
   }
   SDR.ptt = true; const epoch = ++SDR.txEpoch, tx = ++SDR.txId, sid = SDR.sid;
-  sdrSpectrum('beginMicrophone');
   SDR.activeTx = tx;
   SDR.txCaptured = SDR.txSent = SDR.txConfirmed = SDR.txDrop = 0;
   SDR.txConfirmedAt = -Infinity; SDR.txDeadline = 0; SDR.txReason = 'transmitting';
@@ -5080,15 +5282,47 @@ async function sdrPttDown(ev) {
   const active = () => SDR.on && SDR.ptt && SDR.txEpoch === epoch;
   try {
     await sdrRxStart();
-    const released = await SDR.releasePending;
+    let released = await SDR.releasePending;
     await SDR.txIdle;
     if (!active()) return;
-    if (!released) throw new Error('上次松开未确认，请关闭后重新开启网络通联');
+    if (!released) {
+      try {
+        const probe = await sdrRequest('/api/sdr_state?sid=' + sid, {}, 'state', 1200);
+        if (!active()) return;
+        if (probe && probe.on && probe.sid === sid && !probe.ptt) {
+          released = true;
+          SDR.releaseFailed = false;
+          SDR.releasePending = Promise.resolve(true);
+          if (probe.rel) {
+            SDR.boardRel = true;
+            sdrPttUp(false);
+            sdrQueueStartAfterTail();
+            return;
+          }
+        }
+      } catch (_) {}
+    }
+    if (!released) throw new Error('上次松开未确认，请稍后重试或重新开启浏览器通联');
     if (!SDR.worklet) throw new Error('麦克风采集需要支持 AudioWorklet 的 HTTPS 浏览器');
     if (SDR.ctx.sampleRate < SDR.wire) throw new Error('麦克风采样率低于电台音频采样率');
-    const audio = {channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false};
-    if ($('sdrMic').value) audio.deviceId = {exact: $('sdrMic').value};
-    const stream = await navigator.mediaDevices.getUserMedia({audio});
+    const baseAudio = {channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false};
+    const micId = $('sdrMic').value;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: micId ? {...baseAudio, deviceId: {exact: micId}} : baseAudio
+      });
+    } catch (micErr) {
+      if (micId && (micErr?.name === 'OverconstrainedError' || micErr?.name === 'NotFoundError')) {
+        $('sdrMic').value = '';
+        try { localStorage.removeItem('sdrMicId'); } catch (_) {}
+        sdrMicList();
+        sdrWarn('原选麦克风不可用，已自动切换至默认麦克风', 4000);
+        stream = await navigator.mediaDevices.getUserMedia({audio: baseAudio});
+      } else {
+        throw micErr;
+      }
+    }
     if (!active()) { stream.getTracks().forEach(t => t.stop()); return; }
     SDR.micStream = stream; SDR.micCtx = SDR.ctx;
     const ctx = SDR.ctx, src = ctx.createMediaStreamSource(stream);
@@ -5135,11 +5369,25 @@ async function sdrPttDown(ev) {
     if (ctx.state !== 'running') throw new Error('音频设备已暂停');
     SDR.keyPending = false; SDR.keyed = true; SDR.rxGain.gain.value = 0; sdrRxClear();
     SDR.txOpenedAt = performance.now();
+    SDR.micSpectrumActive = true;
+    sdrSyncSpectrumContext();
+    sdrSpectrum('beginMicrophone', sdrMicPreviewOn);
     node.spectrumPreview = !!window.ORLAudioSpectrum?.microphoneReady();
     node.port.postMessage({on: true, epoch, batch: SDR.http ? 3 : 1, preview:node.spectrumPreview});
     $('sdrPtt').className = 'tx live'; setPttLabel($('sdrPtt'), '■ 发射中 · 点击停止');
   } catch (e) {
-    if (active()) { sdrPttUp(); log('麦克风发射失败: ' + e, 'err'); }
+    if (active()) {
+      const tailBusy = e?.message === 'tail_pending';
+      if (tailBusy) {
+        SDR.boardRel = true;
+        sdrPttUp(false);
+        sdrQueueStartAfterTail();
+      } else {
+        sdrPttUp();
+        sdrWarn(sdrFriendlyError(e), 5000);
+        log('麦克风发射失败: ' + e, 'err');
+      }
+    }
   }
 }
 function sdrPttFinish() {
@@ -5169,6 +5417,8 @@ function sdrPttUp(notify = true) {
   const release = notify && (SDR.keyed || SDR.keyPending);
   const tx = SDR.activeTx, sid = SDR.sid;
   const transmitting = SDR.ptt || SDR.keyed || SDR.keyPending;
+  const hadMicSpectrum = SDR.micSpectrumActive;
+  SDR.micSpectrumActive = false;
   clearTimeout(SDR.stateDeadline); SDR.stateDeadline = null;
   if (SDR.txFlush) { SDR.txFlush(false); SDR.txFlush = null; }
   if (transmitting) {
@@ -5190,8 +5440,10 @@ function sdrPttUp(notify = true) {
   }
   SDR.micCtx = null;
   if (release) {
+    SDR.releaseFailed = false;
     SDR.releasePending = sdrPttMsg(false, tx, sid).then(ok => {
       if (!ok) throw new Error('手台端未确认松开 PTT');
+      SDR.releaseFailed = false;
       return true;
     }).catch(async () => {
       /* A blocked audio socket cannot carry an urgent release reliably. */
@@ -5201,13 +5453,19 @@ function sdrPttUp(notify = true) {
         sdrHttpStart();
       }
       if (!await sdrHttpPtt(false, tx, sid)) throw new Error('手台端未确认松开 PTT');
+      SDR.releaseFailed = false;
       return true;
-    }).catch(e => { log('松开 PTT 请求失败: ' + e, 'err'); return false; });
+    }).catch(e => {
+      SDR.releaseFailed = true;
+      sdrWarn('松开 PTT 未确认，正在同步手台状态…');
+      log('松开 PTT 请求失败: ' + e, 'err');
+      return false;
+    });
     sdrRxClear();
   }
   if (SDR.rxGain) SDR.rxGain.gain.value = 1;
-  $('sdrPtt').className = 'tx'; setPttLabel($('sdrPtt'), '● 点击发射 (PTT)');
-  if (transmitting) sdrSpectrum('releaseMicrophone', release ? SDR.releasePending : Promise.resolve(true));
+  syncSdrPttUi();
+  if (hadMicSpectrum) sdrSpectrum('releaseMicrophone', release ? SDR.releasePending : Promise.resolve(true));
   return release ? SDR.releasePending : Promise.resolve(true);
 }
 async function sdrBeepTest() {
@@ -5223,12 +5481,12 @@ $('sdrBtn').onclick = sdrToggle; $('sdrBeep').onclick = sdrBeepTest;
 $('sdrMicScan').onclick = sdrMicList;
 function sdrPttToggle(ev) {
   if (ev) ev.preventDefault();
+  if (SDR.txQueuedStart) { sdrCancelQueuedStart(); syncSdrPttUi(); return Promise.resolve(false); }
   return SDR.ptt ? sdrPttFinish() : sdrPttDown();
 }
 $('sdrPtt').addEventListener('click', sdrPttToggle);
-window.addEventListener('blur', () => sdrPttUp());
-window.addEventListener('pagehide', () => sdrPttUp());
-document.addEventListener('visibilitychange', () => { if (document.hidden) sdrPttUp(); });
+window.addEventListener('pagehide', () => { sdrCancelQueuedStart(); sdrPttUp(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { sdrCancelQueuedStart(); sdrPttUp(); } });
 window.addEventListener('orl-control-lost', () => { sdrStop(false); });
 document.addEventListener('click', () => {
   if (SDR.ctx && SDR.ctx.state === 'suspended') SDR.ctx.resume().catch(() => {});
@@ -6808,8 +7066,11 @@ async function refreshMeter() {
   try {
     const s = await panelReadJson('/api/live');
     if (!s || typeof s.ptt !== 'string') throw Error('实时状态格式错误');
+    window._live = s;
     panelLiveFails = 0;
     panelSeen();
+    sdrSyncSpectrumContext();
+    syncSdrPttUi();
     if (!observeHandsetTalk(s, readTalkEpoch)) return;
     const isTx = s.ptt !== 'IDLE';
 
@@ -6884,6 +7145,7 @@ async function refresh() {
   panelRefreshBusy = true;
   const tailReadEpoch = tailPending ? -1 : tailEpoch;
   const timeoutReadEpoch = txTimeoutEpoch;
+  const sdrReadEpoch = SDR.sessionEpoch;
   let readSucceeded = false;
   try {
     const s = await panelReadJson('/api/status');
@@ -7062,7 +7324,20 @@ async function refresh() {
        * with a second controller: keep the ratio at 1. */
       SDR.micTrim = 1;
       if (SDR.on && (++sdrRepAcc % 5) === 0) sdrReport('beat');
-      if (!s.sdr.on && SDR.on) sdrStop(false);
+      if (SDR.on && s.sdr.on && s.sdr.sid === SDR.sid) {
+        if (typeof s.sdr.rel === 'boolean') sdrNoteBoardRel(s.sdr.rel, s.sdr.tail);
+        if (SDR.releaseFailed && !SDR.ptt && !SDR.keyed && !SDR.keyPending && !s.sdr.ptt && !s.sdr.rel) {
+          SDR.releaseFailed = false;
+          SDR.releasePending = Promise.resolve(true);
+          sdrWarn('');
+        }
+      }
+      if (!s.sdr.on && SDR.on && !SDR.opening && sdrReadEpoch === SDR.sessionEpoch) {
+        sdrStop(false);
+        sdrWarn('手台端浏览器音频会话已结束，请重新开启', 6000);
+      }
+      sdrSyncSpectrumContext();
+      syncSdrPttUi();
     }
 
 
@@ -7497,7 +7772,7 @@ refresh();
     }catch(_){}
   }
   function isPanelIdle(){
-    return !talkBusy && !txOn && !(SDR.ptt||SDR.keyed||SDR.keyPending||SDR.releasePending);
+    return !talkBusy && !txOn && !(SDR.ptt||SDR.keyed||SDR.keyPending||SDR.txQueuedStart||SDR.releaseFailed);
   }
   function applyLayout(next,opts){
     if(next===layout)return;
@@ -7520,6 +7795,7 @@ refresh();
     toggle.textContent=layout==='simple'?'切换到详细版':'切换到简洁版';
     toggle.setAttribute('aria-pressed',String(layout==='detail'));
     syncStickyOffsets();
+    sdrSpectrum('sync');
     if(!silent)window.scrollTo(0,0);
   }
   function persistLayout(next){

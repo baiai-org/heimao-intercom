@@ -74,12 +74,14 @@ function runtime() {
   };
   state.fetch = async (url,options) => state.response(url,options);
   const context = vm.createContext({
-    window: {isSecureContext: true, AudioContext, _radio: {ready: true}, addEventListener() {}},
-    document: {hidden: false, addEventListener() {}, createElement: () => ({})},
+    window: {isSecureContext: true, AudioContext, _radio: {ready: true},
+      listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }},
+    document: {hidden: false, listeners: {},
+      addEventListener(type, fn) { this.listeners[type] = fn; }, createElement: () => ({})},
     navigator: {mediaDevices: {getUserMedia: args => {state.micOptions.push(args); return state.getMic(args);},
       enumerateDevices: async () => []}},
     location: {protocol: 'https:', host: 'board', hostname: 'board', port: ''},
-    localStorage: {getItem() {}, setItem() {}}, URL: TestURL, URLSearchParams, Blob,
+    localStorage: {getItem() {}, setItem() {}, removeItem() {}}, URL: TestURL, URLSearchParams, Blob,
     AudioWorkletNode, WebSocket, AbortController, Int16Array, Float32Array, Uint8Array, ArrayBuffer,
     performance: {now: () => state.now},
     setTimeout: (fn, ms) => {const id = ++state.id; state.timers.set(id, {fn, ms}); return id;},
@@ -90,8 +92,8 @@ function runtime() {
     log: (...args) => state.logs.push(args),
     $: id => {assert(elements.has(id), id); return elements.get(id);},
   });
-  vm.runInContext(code + '\nglobalThis.api = {SDR, SdrPlayback, sdrWorkletSource, sdrRxStart, sdrPttDown, sdrPttUp, sdrPttFinish, sdrConnect, sdrSendAudio, sdrStop, sdrToggle, sdrHttpStart, sdrRequest, sdrApplyState, sdrStateStart};', context);
-  Object.assign(state, context.api); state.elements = elements;
+  vm.runInContext(code + '\nglobalThis.api = {SDR, SdrPlayback, sdrWorkletSource, sdrRxStart, sdrPttDown, sdrPttUp, sdrPttFinish, sdrConnect, sdrSendAudio, sdrStop, sdrToggle, sdrHttpStart, sdrRequest, sdrApplyState, sdrStateStart, syncSdrPttUi, sdrMicPreviewOn};', context);
+  Object.assign(state, context.api); state.elements = elements; state.context = context;
   state.ready = async (http = true) => {
     await state.sdrRxStart(); state.SDR.on = true; state.SDR.sid = 4000000001; state.SDR.http = http;
     if (!http) {
@@ -572,8 +574,153 @@ async function httpDrainDeadlineTest() {
   console.log('PASS: Normal HTTP release recovers past 600 ms and cancels pending PCM at the drain deadline');
 }
 
+async function r11142BrowserPttAndSpectrumTests() {
+  // 1. Delayed beginMicrophone + live preview callback + no flicker on failed PTT
+  {
+    const r = runtime(); await r.ready(false);
+    const specCalls = [];
+    let micCb = null, readyFlag = false;
+    r.context.window.ORLAudioSpectrum = {
+      setBrowserContext(ctx) { specCalls.push(['ctx', ctx]); },
+      beginMicrophone(cb) { micCb = cb; specCalls.push(['beginMic']); },
+      releaseMicrophone(p) { specCalls.push(['releaseMic', !!p]); },
+      microphoneReady() { return readyFlag; },
+      listen() {}, sync() {},
+    };
+    r.getMic = async () => { throw Object.assign(new Error('denied'), {name: 'NotAllowedError'}); };
+    await r.sdrPttDown();
+    assert(!specCalls.some(c => c[0] === 'beginMic' || c[0] === 'releaseMic'),
+      'rejected mic must not flicker spectrum');
+    assert.match(r.elements.get('sdrWarn').textContent, /麦克风权限/);
+
+    r.getMic = async () => r.stream();
+    const down = r.sdrPttDown(); await flush();
+    assert(!specCalls.some(c => c[0] === 'beginMic'),
+      'beginMicrophone must wait until board confirms PTT ON');
+    r.SDR.ws.ack(1, true); await down;
+    assert.equal(specCalls.filter(c => c[0] === 'beginMic').length, 1);
+    assert.equal(typeof micCb, 'function');
+    // Simulate expanding spectrum mid-TX: callback pushes {preview: true} immediately
+    const rec = r.SDR.micSp;
+    assert.equal(rec.sent.at(-1).preview, false);
+    micCb(true);
+    assert.equal(rec.sent.at(-1).preview, true);
+    r.sdrPttUp();
+    r.SDR.ws.ack(2, false); await r.SDR.releasePending;
+    assert.equal(specCalls.filter(c => c[0] === 'releaseMic').length, 1);
+  }
+
+  // 2. releasePending failure auto-heals via sdrApplyState OR next sdrPttDown probe
+  {
+    const r = runtime(); await r.ready();
+    r.SDR.releaseFailed = true;
+    r.SDR.releasePending = Promise.resolve(false);
+    r.sdrApplyState({sid: r.SDR.sid, on: true, tx: 1, ptt: false, rel: false});
+    assert.equal(r.SDR.releaseFailed, false);
+    assert.equal(await r.SDR.releasePending, true);
+
+    r.SDR.releaseFailed = true;
+    r.SDR.releasePending = Promise.resolve(false);
+    r.fetch = async (url, options) => {
+      if (url.startsWith('/api/sdr_state?')) {
+        return {ok: true, json: async () => ({ok: true, sid: r.SDR.sid, on: true, ptt: false, rel: false})};
+      }
+      return r.response(url, options);
+    };
+    await r.sdrPttDown();
+    assert.equal(r.SDR.keyed, true, 'failed releasePending should self-heal when board confirms idle');
+    await r.sdrPttUp(); await r.SDR.releasePending;
+  }
+
+  // 3. Option 1A: tail_pending / boardRel queues start and auto-keys when rel becomes false
+  {
+    const r = runtime(); await r.ready();
+    let tailActive = true;
+    r.fetch = async (url, options) => {
+      if (url.startsWith('/api/sdr_ptt?on=1') && tailActive) {
+        return {ok: true, json: async () => ({ok: false, sid: r.SDR.sid, tx: 1, id: 1, on: true, ptt: false, rel: true, reason: 'tail_pending'})};
+      }
+      if (url.startsWith('/api/sdr_state?')) {
+        return {ok: true, json: async () => ({ok: true, sid: r.SDR.sid, on: true, ptt: false, rel: tailActive, tail: tailActive})};
+      }
+      return r.response(url, options);
+    };
+    await r.sdrPttDown();
+    assert.equal(r.SDR.keyed, false);
+    assert.equal(r.SDR.txQueuedStart, true);
+    assert.match(r.elements.get('sdrPtt').textContent, /自动起发/);
+    // Board finishes tail, next 250 ms check auto-starts TX
+    tailActive = false;
+    const [tid, timer] = [...r.timers].find(([, t]) => !t.interval && t.ms === 250);
+    r.timers.delete(tid); r.now += 250;
+    timer.fn(); await flush(); await flush();
+    assert.equal(r.SDR.txQueuedStart, false);
+    assert.equal(r.SDR.keyed, true, 'queued TX should start automatically when board tail ends');
+    await r.sdrPttUp(); await r.SDR.releasePending;
+  }
+
+  // 4. Network-only mode allows TX without RF ready; local mode blocks with visible #sdrWarn
+  {
+    const r = runtime(); await r.ready();
+    r.context.window._radio = {ready: false};
+    r.context.window._live = {ic_mode: 0, rf_tx: true, net_ready: false};
+    await r.sdrPttDown();
+    assert.equal(r.SDR.keyed, false);
+    assert.match(r.elements.get('sdrWarn').textContent, /射频待设置/);
+    // Switch to MQTT network-only (rf_tx=false, net_ready=true)
+    r.context.window._live = {ic_mode: 2, rf_tx: false, net_ready: true};
+    await r.sdrPttDown();
+    assert.equal(r.SDR.keyed, true, 'network-only browser TX must work without RF ready');
+    await r.sdrPttUp(); await r.SDR.releasePending;
+  }
+
+  // 5. Option 2A: no window.blur auto-stop, but visibilitychange(hidden) stops TX
+  {
+    const r = runtime(); await r.ready();
+    assert.equal(r.context.window.listeners.blur, undefined, 'window.blur must not stop browser TX');
+    await r.sdrPttDown();
+    assert.equal(r.SDR.keyed, true);
+    r.context.document.hidden = true;
+    r.context.document.listeners.visibilitychange();
+    assert.equal(r.SDR.keyed, false, 'switching browser tab must still stop TX');
+    await r.SDR.releasePending;
+  }
+
+  // 6. Unplugged saved microphone (OverconstrainedError) falls back to default mic
+  {
+    const r = runtime(); await r.ready();
+    r.elements.get('sdrMic').value = 'old-unplugged-mic-id';
+    let calls = 0;
+    r.getMic = async (args) => {
+      calls++;
+      if (args.audio.deviceId) throw Object.assign(new Error('not found'), {name: 'OverconstrainedError'});
+      return r.stream();
+    };
+    await r.sdrPttDown();
+    assert.equal(calls, 2);
+    assert.equal(r.SDR.keyed, true, 'must fall back to default mic when saved deviceId is gone');
+    assert.equal(r.elements.get('sdrMic').value, '');
+    await r.sdrPttUp(); await r.SDR.releasePending;
+  }
+
+  // 7. sdrToggle keeps #sdrPtt disabled during WS handshake and unlocks on open
+  {
+    const r = runtime();
+    const toggle = r.sdrToggle(); await flush();
+    await toggle;
+    assert.equal(r.elements.get('sdrPtt').disabled, true);
+    assert.match(r.elements.get('sdrPtt').textContent, /连接中/);
+    r.SDR.ws.readyState = 1; r.SDR.ws.onopen();
+    assert.equal(r.elements.get('sdrPtt').disabled, false);
+    assert.match(r.elements.get('sdrPtt').textContent, /点击发射/);
+    await r.sdrStop();
+  }
+
+  console.log('PASS: r11-142 delayed spectrum switch, releasePending self-heal, tail queue, net-only TX, no blur drop, mic fallback and handshake button lock');
+}
+
 (async()=>{
   await audioTests();await lifecycleTests();await clickTests();await transportTests();await finalCaptureTests();await stateRetryTests();
-  await partialHttpRetryTest();await httpStatusAckTest();await httpDrainDeadlineTest();
+  await partialHttpRetryTest();await httpStatusAckTest();await httpDrainDeadlineTest();await r11142BrowserPttAndSpectrumTests();
   console.log('PASS: production worklets, sid/TX ACK, PCM framing, PTT button click/manual stop/board timeout, cancellation and HTTP queues');
 })().catch(e=>{console.error(e);process.exitCode=1;});

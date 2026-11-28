@@ -339,6 +339,11 @@
     if (lastRow?.stream === stream) {
       if (sampleEnd <= lastRow.sampleEnd) return false;
       step = Math.max(step, lastRow.step + Math.ceil((sampleEnd - lastRow.sampleEnd) / hop));
+    } else if (lastRow && step <= lastRow.step) {
+      // Switching across clock domains (board radio lead vs AudioContext playback/mic)
+      // can land the new source's first row at or slightly before lastRow.step.
+      // Advance immediately past lastRow.step so the new source is never dropped.
+      step = lastRow.step + 1;
     }
     const index = slot(step);
     if (history[index]?.step >= step || (lastRow && step <= lastRow.step)) return false;
@@ -857,8 +862,11 @@
   let receiveTurn = 0;
   let listening = false;
   let playbackPreview = null;
+  let micPreview = null;
   let playbackUnderruns = null;
   let playbackSound = false;
+  let playbackPrimed = false;
+  let browserContext = { rxLabel: '', rxIdleLabel: '', txLabel: '' };
   let transition = '';
   let transitionStarted = 0;
   let holdStarted = null;
@@ -884,6 +892,9 @@
   }
 
   function updateProblem(now = performance.now()) {
+    if (transition === '正在切换音源' && transitionStarted > 0 && now - transitionStarted >= 1200) {
+      transition = '';
+    }
     const waiting = holdStarted !== null && now - holdStarted >= 100;
     const message = streamProblem || (drawProblem ? '频谱绘制异常' : '') ||
       transition || (waiting ? '频谱补帧中' : '');
@@ -946,14 +957,22 @@
       }
       presentedSource = info;
     }
-    if (transition === '正在切换音源' && info?.key === acceptedSource &&
-        row.at >= transitionStarted - rowMs) transition = '';
+    if (transition === '正在切换音源') {
+      if ((transitionStarted > 0 && now - transitionStarted >= 1200) ||
+          (mode === 'playback' && playbackPrimed && !playbackSound) ||
+          (info?.key === acceptedSource && row.at >= transitionStarted - rowMs * 2)) {
+        transition = '';
+      }
+    }
     if (mode === 'playback') {
-      source(0, 0, playbackSound ? '浏览器收听' : '浏览器收听 · 暂无播放音频', false);
+      const label = playbackSound
+        ? (browserContext.rxLabel || '浏览器收听')
+        : (browserContext.rxIdleLabel || '浏览器收听 · 守听待机');
+      source(0, 0, label, false);
       return;
     }
     if (mode === 'microphone' || mode === 'releasing') {
-      source(0, 0, presentedSource?.message || '浏览器麦克风预览', false);
+      source(0, 0, browserContext.txLabel || presentedSource?.message || '浏览器麦克风发射', false);
       return;
     }
     const idle = mode === 'radio' && !captureActive && !transition &&
@@ -1100,8 +1119,8 @@
       data.boot === undefined ? 'mic/' + micTurn :
         data.boot + '/' + data.path + '/' + bridgeKey;
     const stream = key + '/' + (data.generation ?? data.epoch);
-    const info = {key, path:data.path || 0, message:mode === 'playback' ? '浏览器收听' :
-      data.boot === undefined ? '浏览器麦克风预览' : ''};
+    const info = {key, path:data.path || 0, message:mode === 'playback' ? (browserContext.rxLabel || '浏览器收听') :
+      data.boot === undefined ? (browserContext.txLabel || '浏览器麦克风发射') : ''};
     let rows = data.rows;
     if (key !== acceptedSource) {
       if (candidate?.stream !== stream) candidate = {stream, samples:0, rows:[]};
@@ -1114,6 +1133,7 @@
       acceptedSource = key;
     }
     candidate = null;
+    if (rows.length && transition === '正在切换音源') transition = '';
     for (const row of rows) {
       const at = row.at - performance.timeOrigin;
       if (addRow(new Uint8Array(row.buffer), at, row.sampleEnd, stream, info)) {
@@ -1130,6 +1150,7 @@
       worker.onmessage = received;
       worker.onerror = () => {
         playbackPreview?.(false);
+        micPreview?.(false);
         worker.terminate();
         worker = null;
         watching = false;
@@ -1150,6 +1171,7 @@
   function stop() {
     clearTimeout(workerRetry);
     playbackPreview?.(false);
+    micPreview?.(false);
     if (!watching) return;
     watching = false;
     worker?.postMessage({type:'stop', epoch:++epoch});
@@ -1169,7 +1191,10 @@
     if (!watching && ensureWorker()) {
       watching = true;
       worker.postMessage({type: mode, epoch: ++epoch, selection});
+    }
+    if (watching) {
       if (mode === 'playback') playbackPreview?.(true);
+      else if (mode === 'microphone') micPreview?.(true);
     }
     redraw();
   }
@@ -1364,31 +1389,53 @@
       if (collapsed && sizeMode !== 'normal') void setSize('normal');
       sync();
     },
+    setBrowserContext(ctx) {
+      if (!ctx || typeof ctx !== 'object') return;
+      const rxLabel = ctx.rxLabel || '';
+      const rxIdleLabel = ctx.rxIdleLabel || '';
+      const txLabel = ctx.txLabel || '';
+      if (browserContext.rxLabel === rxLabel &&
+          browserContext.rxIdleLabel === rxIdleLabel &&
+          browserContext.txLabel === txLabel) return;
+      browserContext = { rxLabel, rxIdleLabel, txLabel };
+      if (mode === 'playback' || mode === 'microphone' || mode === 'releasing') redraw(false);
+    },
     listen(on, preview) {
       if (listening === on) return;
       stop();
       listening = on;
       playbackPreview = on ? preview : null;
+      micPreview = null;
       playbackUnderruns = null;
       playbackSound = false;
+      playbackPrimed = false;
       if (on) ++receiveTurn;
       mode = on ? 'playback' : 'radio';
       captureActive = radioKnown = false;
+      holdStarted = null;
       streamProblem = transition = '';
+      transitionStarted = 0;
       candidate = null;
       sync();
     },
     playback(pcm, first, stamp, underruns) {
       if (mode !== 'playback' || !watching || !visible()) return;
+      playbackPrimed = true;
       if (playbackUnderruns !== null && underruns > playbackUnderruns) {
         record('playback-underrun', {sample:first, count:underruns - playbackUnderruns});
       }
       playbackUnderruns = underruns;
+      let changed = false;
       if (playbackSound !== !!pcm) {
         playbackSound = !!pcm;
-        if (!pcm && transition === '正在切换音源') transition = '';
-        redraw(false);
+        changed = true;
       }
+      if (!pcm && transition === '正在切换音源') {
+        transition = '';
+        transitionStarted = 0;
+        changed = true;
+      }
+      if (changed) redraw(false);
       if (!pcm) return;
       const buffer = pcm.buffer;
       worker.postMessage({type:'pcm', epoch, buffer, first, at:performance.timeOrigin + stamp}, [buffer]);
@@ -1400,32 +1447,41 @@
     },
     microphoneReady() { return mode === 'microphone' && watching && visible(); },
     diagnostics() { return {...stats, events:events.slice()}; },
-    beginMicrophone() {
+    beginMicrophone(preview = null) {
       stop();
       mode = 'microphone';
       ++micTurn;
+      micPreview = typeof preview === 'function' ? preview : null;
       candidate = null;
-      transition = '正在切换音源';
-      transitionStarted = performance.now();
+      holdStarted = null;
+      streamProblem = '';
+      transition = '';
+      transitionStarted = 0;
       sync();
     },
     releaseMicrophone(confirm) {
       if (mode === 'radio') return;
       stop();
+      micPreview = null;
       mode = 'releasing';
       const token = ++epoch;
       candidate = null;
+      holdStarted = null;
       transition = '正在确认松键';
+      transitionStarted = performance.now();
       redraw();
       void Promise.resolve(confirm).then(ok => {
         if (epoch !== token || mode !== 'releasing') return;
         if (!ok) { transition = '等待松键确认'; redraw(); return; }
         mode = listening ? 'playback' : 'radio';
+        if (listening) ++receiveTurn;
         playbackUnderruns = null;
         playbackSound = false;
+        playbackPrimed = false;
         captureActive = radioKnown = false;
-        transition = '正在切换音源';
-        transitionStarted = performance.now();
+        holdStarted = null;
+        transition = '';
+        transitionStarted = 0;
         sync();
       });
     }
@@ -1452,6 +1508,10 @@
   if ('IntersectionObserver' in window) {
     new IntersectionObserver(([entry]) => {
       onScreen = entry.isIntersecting;
+      if (!onScreen && !root.isConnected) {
+        queueMicrotask(() => { if (!root.isConnected) sync(); });
+        return;
+      }
       sync();
     }).observe(root);
   }
