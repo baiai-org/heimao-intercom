@@ -59,6 +59,9 @@ void nvs_close(nvs_handle_t);
 #define PIN_SA818_PTT 21
 #define PIN_SA818_PD 14
 #define PIN_AMP_SHDN 13
+#define PIN_SA818_RXD 18
+#define PIN_LED_STATUS 12
+#define PIN_LED_RX 11
 #define SA818_PD_POWERDOWN_ACTIVE_LOW 1
 #define GPIO_MODE_INPUT_OUTPUT 1
 #define GPIO_MODE_OUTPUT_OD 2
@@ -73,6 +76,9 @@ int gpio_get_level(int);
 int gpio_config(const gpio_config_t *);
 void gpio_ll_get_io_config(int, int, bool *, bool *, bool *, bool *, bool *, uint32_t *, uint32_t *, uint32_t *, bool *);
 void board_sa818_power(bool);
+int board_sa818_pd_level(void);
+static inline void board_reboot_release_holds(void) {}
+static inline void vTaskDelay(unsigned ticks) {(void)ticks;}
 void board_sa818_high_power(bool);
 int64_t esp_timer_get_time(void);
 void bridge_apply(void);

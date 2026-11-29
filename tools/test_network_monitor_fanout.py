@@ -28,6 +28,10 @@ static bool ptt_local_audio_active(void){return false;}
 #define PTT_OWNER_NONE 0
 #define ESP_OK 0
 #define pdMS_TO_TICKS(n) (n)
+typedef struct opus_link_dec opus_link_dec_t;
+static opus_link_dec_t *s_play_dec;
+static bool s_play_dec_valid;
+static void opus_link_dec_free(opus_link_dec_t *dec){assert(!dec);}
 static bool s_play_stop,s_amp_on;
 static void *s_play_task;
 static int current_mode,monitor_on;

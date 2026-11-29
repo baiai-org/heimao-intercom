@@ -105,6 +105,11 @@ static unsigned timeout_s=180;
 unsigned tx_timeout_seconds(void){return timeout_s;}
 static void psk_compute(uint16_t room,const uint8_t *mac,uint8_t *key){(void)room;(void)mac;memset(key,0,8);}
 
+#define PTT_OWNER_NONE 0
+static bool s_rx_ptt;
+static bool audio_spectrum_active(void){return false;}
+static bool sdr_local_tx_active(void){return false;}
+static int ptt_owner(void){return PTT_OWNER_NONE;}
 static void peer_lock(void){}
 static void peer_unlock(void){}
 static unsigned allocations,frees;static bool oom;
@@ -411,7 +416,7 @@ def main():
   command=[shutil.which('gcc'),'-D_DEFAULT_SOURCE','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-unused-variable','-Wno-unused-function','-Wno-misleading-indentation','-I',str(d),'-I',str(ROOT/'firmware/main'),str(d/'test.c'),str(ROOT/'firmware/main/np_peer_store.c'),str(ROOT/'firmware/main/np_access.c'),'-o',str(exe)]
   if os.name=='nt':command+=['-lws2_32']
   subprocess.run(command,check=True,env=env)
-  lines=subprocess.check_output([str(exe)],text=True,timeout=20).splitlines()
+  lines=subprocess.check_output([str(exe)],text=True,encoding='utf-8',timeout=20).splitlines()
   denied=json.loads(lines[-2]);assert denied['count']==64 and len(denied['entries'])==64
   state=json.loads(lines[0])['np2p'];assert state['peer_limit']==16 and state['peer_count']==16 and len(state['peers'])==16
   assert state['jbuf_bytes']==16*128*(80+2+1)

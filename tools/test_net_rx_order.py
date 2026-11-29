@@ -144,7 +144,10 @@ static void receive(unsigned peer,uint16_t seq,bool on){
  uint8_t pkt[NP_AUDIO_LEN]={0};np_header_t h={.magic=NP_MAGIC,.room=1,.seq=seq,.flags=on|(wire_epoch?NET_RX_FLAG_EPOCH:0),.type=F_AUDIO};h.mac[5]=peer+1;memcpy(pkt,&h,sizeof(h));pkt[22]=(uint8_t)(wire_epoch>>8);pkt[23]=(uint8_t)wire_epoch;
  np_addr_t src={.fam=4,.port=54321};handle_frame(pkt,sizeof(pkt),&src);
 }
-static bool pull_audio(void){int16_t out[320];int peak;return peer_jbuf_next(&s_peer[0],out,&peak);}
+static bool pull_audio(void){
+ uint8_t packet[NP_AUDIO_OPUS];bool has_packet;
+ return peer_jbuf_pop_locked(&s_peer[0],packet,&has_packet);
+}
 '''
 
 REL_ENV = r'''
@@ -318,7 +321,7 @@ def run():
     gcc=shutil.which('gcc')
     for engine,source in sources.items():
         if engine=='netp2pnet.c':
-            code=COMMON+rf_close_support()+NP_ENV+''.join(function(source,f) for f in ('peer_reset_stream','jbuf_audio','handle_frame','peer_jbuf_next','select_active_peer','bridge_key_update','peer_by_mac'))+NP_POST
+            code=COMMON+rf_close_support()+NP_ENV+''.join(function(source,f) for f in ('peer_reset_stream','jbuf_audio','handle_frame','peer_jbuf_pop_locked','select_active_peer','bridge_key_update','peer_by_mac'))+NP_POST
             mode=1
         else:
             code=COMMON+rf_close_support()+REL_ENV+''.join(function(source,f) for f in ('relay_source','relay_reset_stream','relay_store_packet','rel_jbuf_next','bridge_key_update'))+REL_POST+mqtt_data_case(source)+'\n}\n}\n'

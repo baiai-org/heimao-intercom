@@ -43,6 +43,7 @@ esp_err_t i2c_master_transmit_receive(void*,const uint8_t*,size_t,uint8_t*,size_
 ''',
     'freertos/FreeRTOS.h': '''#pragma once
 #define pdMS_TO_TICKS(n) (n)
+#define pdTRUE 1
 #define portMAX_DELAY 0xffffffffU
 typedef struct {int held;} StaticSemaphore_t;
 typedef StaticSemaphore_t *SemaphoreHandle_t;
@@ -50,8 +51,9 @@ typedef StaticSemaphore_t *SemaphoreHandle_t;
     'freertos/semphr.h': '''#pragma once
 #include <assert.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 static inline SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *p) {p->held=0;return p;}
-static inline void xSemaphoreTake(SemaphoreHandle_t p,unsigned wait) {(void)wait;assert(p && !p->held);p->held=1;}
+static inline int xSemaphoreTake(SemaphoreHandle_t p,unsigned wait) {(void)wait;assert(p && !p->held);p->held=1;return pdTRUE;}
 static inline void xSemaphoreGive(SemaphoreHandle_t p) {assert(p->held);p->held=0;}
 ''',
     'freertos/task.h': '#pragma once\nstatic inline void vTaskDelay(unsigned ms) {(void)ms;}\n',
@@ -62,6 +64,7 @@ static inline void xSemaphoreGive(SemaphoreHandle_t p) {assert(p->held);p->held=
 void *board_i2c_bus(void);
 esp_err_t board_i2c_add_device(int,int,i2c_master_dev_handle_t*);
 void board_i2c_remove_device(i2c_master_dev_handle_t);
+esp_err_t board_i2c_close(void);
 ''',
 }
 
@@ -79,6 +82,7 @@ esp_err_t board_i2c_add_device(int addr,int unused,i2c_master_dev_handle_t *dev)
     assert(addr==0x18);(void)unused;*dev=registers;return ESP_OK;
 }
 void board_i2c_remove_device(i2c_master_dev_handle_t dev) {assert(dev==registers);}
+esp_err_t board_i2c_close(void) {return ESP_OK;}
 esp_err_t i2c_master_transmit(void *dev,const uint8_t *data,size_t n,int timeout) {
     assert(dev==registers && n==2 && timeout>0);++writes;
     if(fail_write==data[0])return ESP_ERR_TIMEOUT;

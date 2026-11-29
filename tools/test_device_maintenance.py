@@ -256,7 +256,7 @@ int main(void) {
     assert(last_slot_saved==MONDAY_UTC/60);
 
     /* Simulate power loss and persistent re-load after the scheduled reboot. */
-    s_lock=0;s_reboot_kind=0;s_previous_utc=0;s_last_slot=0;
+    s_lock=0;s_reboot_kind=0;s_previous_utc=0;s_last_slot=0;update_blocked=false;
     assert(device_maintenance_init()==0 && s_last_slot==MONDAY_UTC/60);
     wall_utc=MONDAY_UTC-1;clock_ms+=1000;device_maintenance_tick();
     wall_utc++;clock_ms+=1000;device_maintenance_tick();assert(boots==1 && !s_due_slot);

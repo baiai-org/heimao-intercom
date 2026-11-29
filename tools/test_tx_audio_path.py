@@ -128,19 +128,50 @@ static int xQueueReceive(queue_t *q, tx_item_t *item, unsigned wait) {
 P2P = r'''
 #define SLOT_MAX 1
 #define F_AUDIO 4
-typedef struct { bool in_use, selftest; } rt_peer_t;
-static rt_peer_t s_peer[SLOT_MAX] = {{true, false}};
-static bool s_tx_tail_frame;
+#define NP_MAGIC 0x4F52
+#define NP_HDR_LEN 14
+#define NP_FLAG_HUB 4
+#define NP_FLAG_ROLE 16
+#define NP_CTR_BASE (NP_HDR_LEN + 8)
+#define NP_AUDIO_LEN (NP_CTR_BASE + 2 + NP_AUDIO_OPUS)
+#pragma pack(push,1)
+typedef struct { uint16_t magic, room, seq; uint8_t mac[6], flags, type; } np_header_t;
+#pragma pack(pop)
+_Static_assert(sizeof(np_header_t) == NP_HDR_LEN, "P2P header size");
+typedef struct { int port; } np_addr_t;
+typedef struct { bool in_use, selftest; unsigned tx_msgs; } rt_peer_t;
+static rt_peer_t s_peer[SLOT_MAX] = {{.in_use = true}};
+static bool s_hub_on, peers_locked;
+static int s_last_send_rc;
 static atomic_uint s_tx_qdrop;
-static uint8_t s_enc_buf[NP_AUDIO_OPUS];
-static void peer_lock(void) {}
-static void peer_unlock(void) {}
-static bool peer_addr_set(const rt_peer_t *p) { return p == s_peer; }
-static bool frame_send_to(rt_peer_t *p, int kind, uint16_t seq, bool ptt, const uint8_t *payload) {
-    assert(p == s_peer && kind == F_AUDIO);
-    if (fail_send) { return false; }
-    deliver(seq, s_tx_epoch, ptt, s_tx_tail_frame, payload);
+static uint8_t s_enc_buf[NP_AUDIO_OPUS], s_my_mac[6];
+static void peer_lock(void) { assert(!peers_locked); peers_locked = true; }
+static void peer_unlock(void) { assert(peers_locked); peers_locked = false; }
+static bool peer_resolve_send_addr(const rt_peer_t *peer, np_addr_t *to) {
+    assert(peers_locked && peer == s_peer);
+    to->port = 54321;
     return true;
+}
+static void put_be16(uint8_t *dst, uint16_t value) {
+    dst[0] = value >> 8;
+    dst[1] = (uint8_t)value;
+}
+static void psk_compute(uint16_t room, const uint8_t *mac, uint8_t *out) {
+    assert(room == netcom_room() && mac == s_my_mac);
+    memset(out, 0, 8);
+}
+static void radio_led_note_net_tx(int mode) { assert(mode == MODE); }
+static int np_send_addr(const np_addr_t *to, const uint8_t *pkt, size_t len) {
+    assert(!peers_locked && to->port == 54321 && len == NP_AUDIO_LEN);
+    if (fail_send) { return -1; }
+    np_header_t header;
+    memcpy(&header, pkt, sizeof(header));
+    assert(header.magic == NP_MAGIC && header.room == netcom_room() && header.type == F_AUDIO);
+    assert(header.flags & NET_RX_FLAG_EPOCH);
+    const uint8_t *payload = pkt + NP_CTR_BASE;
+    uint16_t epoch = (uint16_t)((payload[0] << 8) | payload[1]);
+    deliver(header.seq, epoch, header.flags & 1, header.flags & NET_RX_FLAG_TAIL, payload + 2);
+    return (int)len;
 }
 '''
 

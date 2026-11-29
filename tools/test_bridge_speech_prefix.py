@@ -17,7 +17,7 @@ VOICE=r'''
 static int16_t s_bridge_inj[BRIDGE_INJ_SAMPLES];
 static volatile size_t s_bridge_inj_head,s_bridge_inj_tail;
 static int s_bridge_inj_mux,s_bgtx=16;
-static float s_inj_frac;
+static float s_inj_frac, s_inj_lvl_ema;
 static bool s_inj_primed,s_inject_tx_processed,s_last_bridge_tx_processed,s_inject_silent;
 static bool s_net_feeding,s_net_rf_required,s_net_rf_keyed,s_net_write_pending;
 static bool s_net_short_cushion,s_net_resume_pending;
@@ -360,10 +360,11 @@ def run(out):
     for engine in ('netp2pnet.c','netrelay.c'):
         src=(ROOT/'firmware/main'/engine).read_text(encoding='utf-8')
         if engine=='netp2pnet.c':
-            production=''.join(function(src,n) for n in ('peer_reset_stream','jbuf_audio','handle_frame','peer_jbuf_next','select_active_peer','bridge_key_update','peer_by_mac'))
+            production=''.join(function(src,n) for n in ('peer_reset_stream','jbuf_audio','handle_frame','peer_jbuf_pop_locked','select_active_peer','bridge_key_update','peer_by_mac'))
             post=order.NP_POST.replace('np_addr_t src={.fam=4', 'pkt[24]=(uint8_t)wire_pcm;pkt[25]=(uint8_t)(wire_pcm>>8);np_addr_t src={.fam=4')
-            adapter='static bool engine_take(int16_t *out){int peak;rt_peer_t *p=select_active_peer();return p&&peer_jbuf_next(p,out,&peak);}\n'
-            code=common+voice_code+order.NP_ENV+production+post+adapter
+            adapter='static bool engine_take(int16_t *out){uint8_t packet[NP_AUDIO_OPUS];bool have;rt_peer_t *p=select_active_peer();return p&&peer_jbuf_pop_locked(p,packet,&have)&&opus_link_decode(NULL,have?packet:NULL,have?sizeof(packet):0,out)>0;}\n'
+            decoder_state=src[src.index('static opus_link_dec_t *s_play_dec;'):src.index('static bool peer_jbuf_pop_locked(')]
+            code=common+voice_code+order.NP_ENV+decoder_state+production+post+adapter
             mode=1
         else:
             production=''.join(function(src,n) for n in ('relay_source','relay_reset_stream','relay_store_packet','rel_jbuf_next','bridge_key_update'))

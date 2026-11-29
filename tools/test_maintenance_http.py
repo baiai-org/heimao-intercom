@@ -12,6 +12,7 @@ ENV=r'''
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #endif
 #define ESP_ERR_INVALID_ARG 3
 #define ESP_ERR_INVALID_STATE 4
@@ -19,6 +20,26 @@ ENV=r'''
 #define ESP_ERR_NOT_SUPPORTED 6
 #define HTTPD_500_INTERNAL_SERVER_ERROR 500
 static int changes,reboots,factory_resets,cleanups,renames,adds;static int operation_error;static bool added_partial;
+static int fixture_setsockopt(int fd,int level,int option,const void *value,size_t size){
+    (void)fd;(void)level;(void)option;(void)value;(void)size;
+    assert(!"no live socket in this fixture");return -1;
+}
+#define setsockopt fixture_setsockopt
+static int httpd_req_to_sockfd(httpd_req_t *r){(void)r;return -1;}
+static int httpd_send(httpd_req_t *r,const char *bytes,size_t len){
+    size_t original=len;
+    if(len>=9 && !memcmp(bytes,"HTTP/1.1 ",9)){
+        size_t i=0;
+        while(i+4<=len && memcmp(bytes+i,"\r\n\r\n",4))++i;
+        assert(i+4<=len && !memcmp(bytes,"HTTP/1.1 200 ",13));
+        bytes+=i+4;len-=i+4;r->response[0]=0;
+    }
+    size_t used=strlen(r->response);
+    assert(used+len<sizeof(r->response));
+    memcpy(r->response+used,bytes,len);
+    r->response[used+len]=0;
+    return (int)original;
+}
 static int httpd_resp_send_err(httpd_req_t*r,int status,const char*t){r->status=status;return httpd_resp_send(r,t,-1);}
 static const char*radio_activity_boot_id(void){return "boot-1";}
 static void device_maintenance_json(char*out,size_t n){snprintf(out,n,"{\"version\":2,\"ready\":true,\"revision\":0}");}
@@ -81,7 +102,7 @@ def main():
     cjson=ROOT/'tools/vendor/cJSON';(ROOT/'.tmp').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='maintenance-http-',dir=ROOT/'.tmp') as tmp:
         p=Path(tmp);(p/'test.c').write_text(code,encoding='utf-8');env=dict(os.environ,TEMP=tmp,TMP=tmp,TMPDIR=tmp)
-        cmd=[shutil.which('gcc'),'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-Wno-unused-parameter','-Wno-misleading-indentation','-I',str(MAIN),'-I',str(cjson),str(p/'test.c'),str(cjson/'cJSON.c'),'-lm','-o',str(p/'test.exe')]
+        cmd=[shutil.which('gcc'),'-std=c11','-D__USE_MINGW_ANSI_STDIO=1','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-Wno-unused-parameter','-Wno-misleading-indentation','-I',str(MAIN),'-I',str(cjson),str(p/'test.c'),str(cjson/'cJSON.c'),'-lm','-o',str(p/'test.exe')]
         if os.name=='nt':cmd+=['-lws2_32']
         subprocess.run(cmd,env=env,check=True);subprocess.run([str(p/'test.exe')],env=env,check=True)
 if __name__=='__main__':main()
