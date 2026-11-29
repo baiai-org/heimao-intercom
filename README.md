@@ -2,11 +2,24 @@
 
 ![黑猫互联](assets/brand/icon-512.png)
 
+**让普通对讲机通联到远端，也让手机和电脑成为黑猫的操作台。**
 
-嘉立创硬件开源项目地址：(https://oshwhub.com/redcnts/project_qdvhfjnc?jlc_vid=TwAMUV0AQlELUwJSRQNeUlZQRwBeUwdWQVlZUVNRQgcxVlNfQ1NcVVBWRVldVjtWKAkaExQVTU5BCBcOAAkbBUoFGAw=)
+黑猫互联是一套基于 ESP32-S3 和 SA818S 的模拟电台与网络对讲方案。你可以拿起手台直接通联，也可以用 Android 手机或电脑浏览器收听、按住 PTT 发话和调整设备。两地各放一台黑猫，就能通过公网 P2P 或 MQTT 把两边的模拟语音连起来。
 
+[下载 r11-148 正式版](../../releases/tag/r11-148) · [从零开始](docs/getting-started.md) · [查看开源硬件项目](https://oshwhub.com/redcnts/project_qdvhfjnc?jlc_vid=TwAMUV0AQlELUwJSRQNeUlZQRwBeUwdWQVlZUVNRQgcxVlNfQ1NcVVBWRVldVjtWKAkaExQVTU5BCBcOAAkbBUoFGAw=)
 
-ESP32-S3 网络对讲手台：一块板子同时是 **SA818S 模拟电台**、**网络语音终端**（局域网直连 / P2P / MQTT 中继）、**6 段 EQ**、**99 槽信道库**，自带浏览器控制面板与 Android 对讲 APP。
+### r11-148 正式版 · 全新网页与手机界面
+
+手机上用简洁版，把收听、发话和常用设置放在手边。电脑上切到详细版，集中查看连接状态、音频和射频参数。实时频谱支持切换显示方式，也能弹成画中画，调设置时仍能看到信号变化。Android APP 1.2.39 带来双列信道、可折叠的设置区和射频电平显示。
+
+黑猫的核心功能覆盖三种日常用法：
+
+- **本地对讲**。用本机话筒、扬声器和实体 PTT 与普通模拟对讲机通联，常用频率和亚音可以存入 99 槽信道库。
+- **手机和电脑对讲**。通过 Android APP 或浏览器远程收听、发话和设置设备。支持分线路增益和降噪、6 段 EQ，以及由手台统一播放的自定义尾音。
+- **跨地点组网**。通过公网 P2P 或 MQTT 连接多台黑猫，可双向桥接模拟射频。公网直连支持最多 16 个对端、Hub 转发和对端备注。
+
+r11-148 同时调整了公网直连的语音收发调度、MQTT 桥接的频谱采集、网页松开 PTT 时的收尾，以及重启后 SA818 射频模块的恢复流程。
+
 
 > **许可声明（请先读）**
 > 本仓库是**源码公开（source-available）**，不是 OSI 开源项目。
@@ -175,13 +188,13 @@ A 地对讲机发出的语音，由黑猫 A 接收并送入网络；黑猫 B 收
 
 ## 下载
 
-固件 **r11-127**、Android APP **1.2.30** 和 Windows 刷机工具 **1.1.5** 可在 GitHub 分别下载。 [Releases](../../releases/latest)
+固件 **r11-148**、Android APP **1.2.39** 和 Windows 刷机工具 **1.1.5** 随本版提供。 [GitHub 正式版下载](../../releases/tag/r11-148)
 
 | 文件 | 用途 |
 |---|---|
-| `heimao-android-1.2.30-heimao.apk` | Android APP（Android 7.0+） |
-| `heimao-app-OTA-r11-127.bin` | OTA 升级镜像，可在网页或 APP 上传 |
-| `heimao-full-r11-127.bin` | USB 刷机用的完整固件，含引导程序 |
+| `heimao-android-1.2.39-heimao.apk` | Android APP（Android 7.0+） |
+| `heimao-app-OTA-r11-148.bin` | OTA 升级镜像，可在网页或 APP 上传 |
+| `heimao-full-r11-148.bin` | USB 刷机用的完整固件，含引导程序 |
 | `heimao-flasher-1.1.5.exe` | Windows 刷机工具，需选择独立的 full BIN |
 | `SHA256SUMS.txt` | 下载文件的 SHA-256 校验值 |
 | `update.json` | 供手台和 APP 读取的签名更新清单 |
@@ -194,11 +207,11 @@ A 地对讲机发出的语音，由黑猫 A 接收并送入网络；黑猫 B 收
 
 ### 1. 安装或升级固件
 
-已联网的手台可在网页上传 `heimao-app-OTA-r11-127.bin`。首次安装，或需要更新为带回滚能力的引导程序时，使用以下 USB 流程。
+已联网的手台可在网页上传 `heimao-app-OTA-r11-148.bin`。首次安装，或需要更新为带回滚能力的引导程序时，使用以下 USB 流程。
 
-1. 下载 `heimao-full-r11-127.bin` 与 `heimao-flasher-1.1.5.exe`。
+1. 下载 `heimao-full-r11-148.bin` 与 `heimao-flasher-1.1.5.exe`。
 2. 用 USB 数据线连接手台，打开工具，勾选对应的 COM 口。
-3. 点击「选择 BIN」，选中 `heimao-full-r11-127.bin`。
+3. 点击「选择 BIN」，选中 `heimao-full-r11-148.bin`。
 4. 选择刷机模式。常规升级选 **保留配置**，首次安装或清空设备时选 **全新刷机**。
 5. 点击开始，等待写入与校验完成。
 
@@ -218,7 +231,7 @@ A 地对讲机发出的语音，由黑猫 A 接收并送入网络；黑猫 B 收
 
 ### 4. 安装 APP
 
-安装 `heimao-android-1.2.30-heimao.apk`。使用相同安装签名的旧版可直接覆盖升级。APP 与网页共用手台的发话状态，一方发话时，另一方等待结束。
+安装 `heimao-android-1.2.39-heimao.apk`。使用相同安装签名的旧版可直接覆盖升级。APP 与网页共用手台的发话状态，一方发话时，另一方等待结束。
 
 ---
 
