@@ -70,6 +70,9 @@ typedef struct {
     esp_event_loop_handle_t event_loop_handle;
     int task_stack;
     int task_prio;
+    unsigned connected_tick_ms;
+    bool publish_will_on_stop;
+    bool drop_outbox_on_disconnect;
     char *uri;
     char *host;
     char *path;

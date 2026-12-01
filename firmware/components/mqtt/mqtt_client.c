@@ -474,6 +474,9 @@ esp_err_t esp_mqtt_set_config(esp_mqtt_client_handle_t client, const esp_mqtt_cl
     if (config->session.last_will.retain) {
         client->mqtt_state.connection.information.will_retain = config->session.last_will.retain;
     }
+    client->config->publish_will_on_stop = config->session.last_will.publish_on_stop;
+    client->config->drop_outbox_on_disconnect = config->session.drop_outbox_on_disconnect;
+    client->config->connected_tick_ms = config->task.connected_tick_ms;
 
     if (config->session.disable_clean_session == client->mqtt_state.connection.information.clean_session) {
         client->mqtt_state.connection.information.clean_session = !config->session.disable_clean_session;
@@ -829,11 +832,33 @@ static void esp_mqtt_abort_connection(esp_mqtt_client_handle_t client)
     client->wait_timeout_ms = client->config->reconnect_timeout_ms;
     client->reconnect_tick = platform_tick_get_ms();
     client->state = MQTT_STATE_WAIT_RECONNECT;
+    if (client->config->drop_outbox_on_disconnect) {
+        outbox_delete_all_items(client->outbox);
+    }
     ESP_LOGD(TAG, "Reconnect after %d ms", client->wait_timeout_ms);
     client->event.event_id = MQTT_EVENT_DISCONNECTED;
     client->wait_for_ping_resp = false;
     esp_mqtt_dispatch_event_with_msgid(client);
+    client->event.reason_code = 0;
     MQTT_API_UNLOCK(client);
+}
+
+esp_err_t esp_mqtt_client_disable_will(esp_mqtt_client_handle_t client)
+{
+    if (!client) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    MQTT_API_LOCK(client);
+    if (client->state == MQTT_STATE_CONNECTED) {
+        MQTT_API_UNLOCK(client);
+        return ESP_ERR_INVALID_STATE;
+    }
+    char *topic = client->mqtt_state.connection.information.will_topic;
+    if (topic) {
+        topic[0] = '\0';
+    }
+    MQTT_API_UNLOCK(client);
+    return ESP_OK;
 }
 
 static bool create_client_data(esp_mqtt_client_handle_t client)
@@ -1447,6 +1472,7 @@ static esp_err_t mqtt_process_receive(esp_mqtt_client_handle_t client)
 #endif
             client->event.event_id = MQTT_EVENT_PUBLISHED;
             esp_mqtt_dispatch_event_with_msgid(client);
+            client->event.reason_code = 0;
         }
         break;
     case MQTT_MSG_TYPE_PUBREC:
@@ -1499,6 +1525,15 @@ static esp_err_t mqtt_process_receive(esp_mqtt_client_handle_t client)
             client->event.event_id = MQTT_EVENT_PUBLISHED;
             esp_mqtt_dispatch_event_with_msgid(client);
         }
+        break;
+    case MQTT_MSG_TYPE_DISCONNECT:
+#ifdef MQTT_PROTOCOL_5
+        if (client->mqtt_state.connection.information.protocol_ver == MQTT_PROTOCOL_V_5) {
+            client->event.reason_code = mqtt5_msg_get_reason_code(client->mqtt_state.in_buffer, read_len);
+            client->mqtt_state.in_buffer_read_len = 0;
+            return ESP_FAIL;
+        }
+#endif
         break;
     case MQTT_MSG_TYPE_PINGRESP:
         ESP_LOGD(TAG, "MQTT_MSG_TYPE_PINGRESP");
@@ -1587,6 +1622,7 @@ static void esp_mqtt_task(void *pv)
 {
     esp_mqtt_client_handle_t client = (esp_mqtt_client_handle_t) pv;
     uint64_t last_retransmit = 0;
+    uint64_t connected_tick = 0;
     outbox_tick_t msg_tick = 0;
     client->run = true;
 
@@ -1664,6 +1700,7 @@ static void esp_mqtt_task(void *pv)
             esp_mqtt_dispatch_event_with_msgid(client);
             client->refresh_connection_tick = platform_tick_get_ms();
             client->keepalive_tick = platform_tick_get_ms();
+            connected_tick = client->refresh_connection_tick;
 
             break;
         case MQTT_STATE_CONNECTED:
@@ -1677,6 +1714,13 @@ static void esp_mqtt_task(void *pv)
             if (mqtt_process_receive(client) == ESP_FAIL) {
                 esp_mqtt_abort_connection(client);
                 break;
+            }
+
+            if (client->config->connected_tick_ms &&
+                    platform_tick_get_ms() - connected_tick >= client->config->connected_tick_ms) {
+                connected_tick = platform_tick_get_ms();
+                client->event.event_id = MQTT_EVENT_CONNECTED_TICK;
+                esp_mqtt_dispatch_event_with_msgid(client);
             }
 
             if (last_retransmit == 0) {
@@ -1876,6 +1920,13 @@ esp_err_t esp_mqtt_client_stop(esp_mqtt_client_handle_t client)
 
         // Only send the disconnect message if the client is connected
         if (client->state == MQTT_STATE_CONNECTED) {
+#ifdef MQTT_PROTOCOL_5
+            const char *will_topic = client->mqtt_state.connection.information.will_topic;
+            if (client->mqtt_state.connection.information.protocol_ver == MQTT_PROTOCOL_V_5 &&
+                    client->config->publish_will_on_stop && will_topic && *will_topic) {
+                client->mqtt5_config->disconnect_property_info.disconnect_reason = 0x04;
+            }
+#endif
             if (send_disconnect_msg(client) != ESP_OK) {
                 MQTT_API_UNLOCK(client);
                 return ESP_FAIL;
