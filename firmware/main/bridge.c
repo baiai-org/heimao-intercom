@@ -623,6 +623,7 @@ static const char *bridge_rx_interrupt_reason(void)
 static bool bridge_rx_submit_speech_locked(const int16_t *pcm, size_t n)
 {
     if (netcom_tx_sample_until(pcm, n, false, s_rx_window.release_us)) {
+        rx_guard_note_delivery(RX_GUARD_OUT_NET);
         audio_spectrum_tap_session(
             s_rx_mode == NETCOM_MODE_NETP2P ? SPECTRUM_RF_P2P : SPECTRUM_RF_MQTT,
             s_rx_generation, pcm, n);

@@ -60,7 +60,7 @@ static int httpd_get_client_list(httpd_handle_t h,size_t *n,int *fds){(void)h;as
 static int httpd_resp_send_err(httpd_req_t *req,int code,const char *text){(void)req;(void)text;assert(code==500);return ESP_FAIL;}
 static void httpd_resp_set_hdr(httpd_req_t *req,const char *key,const char *value){(void)req;assert(!strcmp(key,"Cache-Control")&&!strcmp(value,"no-store"));}
 static int send_json(httpd_req_t *req,const char *text){(void)req;assert(strlen(text)<sizeof(response));strcpy(response,text);return ESP_OK;}
-void sa818_cfg_status(sa818_cfg_status_t *s){*s=(sa818_cfg_status_t){UINT32_MAX,UINT32_MAX,7,UINT32_MAX,-1,true,true,true};}
+void sa818_cfg_status(sa818_cfg_status_t *s){*s=(sa818_cfg_status_t){UINT32_MAX,UINT32_MAX,7,UINT32_MAX,SA818_GROUP_VERIFIED,-1,true,true,true};}
 size_t ptt_trace_snapshot(ptt_trace_event_t *events,size_t capacity,uint32_t *sequence){
  assert(capacity==64);*sequence=UINT32_MAX;for(unsigned i=0;i<64;i++)events[i]=(ptt_trace_event_t){UINT32_MAX,UINT32_MAX-i,65535,65535,UINT32_MAX,UINT32_MAX};return 64;
 }

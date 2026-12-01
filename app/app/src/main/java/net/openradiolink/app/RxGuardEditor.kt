@@ -32,6 +32,9 @@ import kotlinx.coroutines.withContext
                 else if(!active||!bridgeReady)"已启用 · 模拟桥接未就绪"
                 else "已启用 · 等待射频发射结束"
             Text(status,color=if(active&&blocked!=0)amber else secondary)
+            RxGuardRules.lastRelease(s.status, mode)?.let {
+                Text(it, color=secondary, style=MaterialTheme.typography.bodySmall)
+            }
             SettingRow("固定时间保护",if(config.enabled)"${config.milliseconds} ms" else "关闭",enabled=ready){
                 manager.pttUp(p.id);open=true
             }
@@ -92,7 +95,10 @@ import kotlinx.coroutines.withContext
                             saving=true
                             manager.action(p.id){try {
                                 set(RxGuardRules.key(mode),value)
-                                withContext(Dispatchers.Main){open=false;manager.message("接收抑制设置已保存")}
+                                withContext(Dispatchers.Main){
+                                    open=false
+                                    manager.message(if (enabled) "已保存 · 下一次射频发射结束后生效" else "已关闭接收保护")
+                                }
                             }catch(e:CancellationException){throw e}catch(e:Exception){withContext(Dispatchers.Main){error=e.message ?: "保存失败"};throw e}
                             finally{withContext(Dispatchers.Main){saving=false}}}
                         }

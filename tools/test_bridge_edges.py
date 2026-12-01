@@ -88,6 +88,7 @@ void voice_monitor_release(const char *);
 void rx_guard_init(void);
 void rx_guard_context(uint8_t, bool);
 uint8_t rx_guard_blocked(void);
+void rx_guard_note_delivery(uint8_t output);
 bool tail_should_play(uint8_t);
 int tail_get(void);
 int tail_id_for_mode(uint8_t mode);
@@ -132,6 +133,7 @@ static bool protect_during_finish;
 static size_t queued_samples;
 #define LEVEL(setting, level) ((uint32_t)(level) << (3 * ((setting) - 1)))
 void rx_guard_init(void) {}
+void rx_guard_note_delivery(uint8_t output) { (void)output; }
 void rx_guard_context(uint8_t m, bool active) { (void)m; (void)active; }
 uint8_t rx_guard_blocked(void) { return inhibited; }
 bool tail_should_play(uint8_t m) { (void)m; return tail_enabled; }

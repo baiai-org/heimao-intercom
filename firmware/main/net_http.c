@@ -131,10 +131,10 @@ static void radio_config_json(char *out, size_t size)
     sa818_cfg_status(&state);
     snprintf(out, size, "{\"version\":1,\"revision\":%u,\"applied_revision\":%u,"
         "\"stage\":%u,\"error\":%d,\"attempts\":%u,\"ready\":%s,"
-        "\"recovery_pending\":%s,\"maintenance_pending\":%s}",
+        "\"recovery_pending\":%s,\"maintenance_pending\":%s,\"group_confirmation\":%d}",
         state.revision, state.applied_revision, state.stage, state.error, state.attempts,
         state.ready ? "true" : "false", state.recovery_pending ? "true" : "false",
-        state.maintenance_pending ? "true" : "false");
+        state.maintenance_pending ? "true" : "false", (int)state.group_confirmation);
 }
 
 
@@ -1664,12 +1664,14 @@ static esp_err_t h_radio(httpd_req_t *req)
     board_sa818_power_io(&io);
     const sa818_state_t *st = sa818_state();
     int uart_tx = -1, uart_rx = -1;
+    char module_version[96];
+    json_escape_str(st ? st->version : "", module_version, sizeof(module_version));
     sa818_report_pins(&uart_tx, &uart_rx);
     snprintf(buf, sizeof(buf),
              "{\"ok\":true,\"device_id\":\"%s\",\"band\":\"%s\",\"model\":\"%s\",\"min\":%.1f,\"max\":%.1f,"
              "\"freq_grid_hz\":%d,\"freq_decimals\":4,\"tx_timeout_s\":%u,"
              "\"ready\":%s,\"compatible\":%s,\"reason\":\"%s\","
-             "\"sa818_inited\":%s,\"pd_level\":%d,\"uart_tx\":%d,\"uart_rx\":%d,"
+             "\"sa818_inited\":%s,\"module_version\":\"%s\",\"sqgpio\":%d,\"pd_level\":%d,\"uart_tx\":%d,\"uart_rx\":%d,"
              "\"power_applied\":%d,\"power_pending\":%s,\"power_control\":\"open_drain\","
              "\"hl_open_drain\":%s,\"hl_pull_up\":%s,\"hl_pull_down\":%s,\"hl_output\":%s,\"rf_config\":%s}",
              device_identity_id(), sa818_band_name(band), band == SA818_BAND_UHF ? "SA818S-U" :
@@ -1677,7 +1679,8 @@ static esp_err_t h_radio(httpd_req_t *req)
              (double)sa818_band_min(band), (double)sa818_band_max(band),
              SA818_FREQ_GRID_HZ, tx_timeout_seconds(),
              ready ? "true" : "false", compatible ? "true" : "false", why,
-             (st && st->inited) ? "true" : "false", board_sa818_pd_level(), uart_tx, uart_rx,
+             (st && st->inited) ? "true" : "false", module_version, voice_get_sq_gpio(),
+             board_sa818_pd_level(), uart_tx, uart_rx,
              board_sa818_high_power_get() ? 1 : 0,
              board_sa818_power_pending() ? "true" : "false",
              io.open_drain ? "true" : "false", io.pull_up ? "true" : "false",
@@ -1837,7 +1840,9 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"rx_guard\":{\"version\":1,"
         "\"p2p\":{\"en\":%u,\"ms\":%lu,\"sources\":%u,\"outputs\":%u},"
         "\"relay\":{\"en\":%u,\"ms\":%lu,\"sources\":%u,\"outputs\":%u},"
-        "\"blocked\":%u,\"remaining_ms\":%lu},"
+        "\"blocked\":%u,\"remaining_ms\":%lu,"
+        "\"last\":{\"mode\":%u,\"sources\":%u,\"outputs\":%u,\"ms\":%lu,\"reason\":\"%s\","
+        "\"rf_off_us\":%lld,\"deadline_us\":%lld,\"first_net_ms\":%u,\"first_sdr_ms\":%u,\"first_speaker_ms\":%u}},"
         "\"bridge_echo\":{\"version\":1,"
         "\"p2p\":{\"en\":%u,\"delay_ms\":%lu,\"dur_ms\":%lu},"
         "\"relay\":{\"en\":%u,\"delay_ms\":%lu,\"dur_ms\":%lu},"
@@ -1905,6 +1910,10 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned)rg.relay.enabled, (unsigned long)rg.relay.delay_ms,
         (unsigned)rg.relay.sources, (unsigned)rg.relay.outputs,
         (unsigned)rg.blocked, (unsigned long)rg.remaining_ms,
+        (unsigned)rg.last.mode, (unsigned)rg.last.sources, (unsigned)rg.last.outputs,
+        (unsigned long)rg.last.delay_ms, rx_guard_reason_name(rg.last.reason),
+        (long long)rg.last.rf_off_us, (long long)rg.last.deadline_us,
+        (unsigned)rg.last.first_net_ms, (unsigned)rg.last.first_sdr_ms, (unsigned)rg.last.first_speaker_ms,
         (unsigned)be.p2p.enabled, (unsigned long)be.p2p.delay_ms, (unsigned long)be.p2p.duration_ms,
         (unsigned)be.relay.enabled, (unsigned long)be.relay.delay_ms, (unsigned long)be.relay.duration_ms,
         bridge_echo_state_name(be.state), (unsigned long)be.remaining_ms,
@@ -2464,6 +2473,15 @@ static esp_err_t h_set(httpd_req_t *req)
                 "rx_guard: enabled(0/1),delay_ms(1..60000),sources(1..7),outputs(1..7)" :
                 "rx_guard: could not save settings");
         }
+        rx_guard_status_t status;
+        rx_guard_status(&status);
+        const rx_guard_config_t *cfg = mode == 1 ? &status.p2p : &status.relay;
+        char result[144];
+        snprintf(result, sizeof(result),
+            "{\"ok\":true,\"rx_guard_config\":{\"mode\":%u,\"en\":%u,\"ms\":%lu,\"sources\":%u,\"outputs\":%u}}",
+            (unsigned)mode, (unsigned)cfg->enabled, (unsigned long)cfg->delay_ms,
+            (unsigned)cfg->sources, (unsigned)cfg->outputs);
+        return send_json(req, result);
     } else if (!strcmp(key, "bridge_echo_p2p") || !strcmp(key, "bridge_echo_relay")) {
         const uint8_t mode = !strcmp(key, "bridge_echo_p2p") ? 1 : 2;
         const esp_err_t err = bridge_echo_configure(mode, val);
@@ -2685,7 +2703,7 @@ static esp_err_t h_set(httpd_req_t *req)
             ESP_LOGW(TAG, "web set %s=%s failed: %s", key, val,
                      esp_err_to_name(err));
         }
-        return send_result(req, err == ESP_OK, slog);
+        return send_radio_result(req, err, slog);
     } else if (!strncmp(key, "fp_key", 6) && key[6] >= '0' && key[6] <= '3' &&
                key[7] == '\0') {
         /*

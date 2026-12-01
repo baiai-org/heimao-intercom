@@ -40,6 +40,7 @@ enum { SPECTRUM_RF_P2P = 3, SPECTRUM_RF_MQTT = 4 };
 #define pdMS_TO_TICKS(ms) (ms)
 #define portMAX_DELAY 0
 #define RX_GUARD_OUT_NET 1
+static void rx_guard_note_delivery(uint8_t output) { (void)output; }
 #define TAIL_OFF 0
 #define ESP_LOGI(tag, ...) ((void)0)
 #define ESP_LOGW(tag, ...) ((void)0)

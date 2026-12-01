@@ -374,7 +374,9 @@ def run(out):
             mode=2
         codes[engine]=(f'#define MODE {mode}\n#define ENGINE "{engine}"\n'+code+
                        function(src,'network_audio_read')+TEST)
-    mute='if (rf_audio && (speaker_settling || (rx_blocked & RX_GUARD_OUT_SPK))) '+body(voice,'if (rf_audio && (speaker_settling')
+    dac_condition = 'if (rf_audio && (!rf_profile_ready || speaker_settling || speaker_guard))'
+    mute = ('const bool rf_profile_ready = true; const bool speaker_guard = '
+            '(rx_blocked & RX_GUARD_OUT_SPK) != 0; ' + dac_condition + ' ' + body(voice, dac_condition))
     codes['rf-prefix']=RF_ENV+function(voice,'clamp16')+function(voice,'gain_mul')+function(voice,'rf_forward_one')+function(voice,'rf_forward_block')+RF_TEST.replace('SPEAKER_MUTE',mute)
     results=[]
     for name,code in codes.items():

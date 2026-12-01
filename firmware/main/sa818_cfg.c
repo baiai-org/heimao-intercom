@@ -89,7 +89,8 @@ static atomic_bool s_ready;
 static atomic_bool s_configuring;
 static SemaphoreHandle_t s_apply_mutex;
 static atomic_uint s_cfg_revision = 1, s_applied_revision, s_apply_stage, s_apply_attempts;
-static atomic_int s_apply_error;
+static atomic_int s_apply_error, s_group_confirmation;
+static bool s_read_group_supported;   /* protected by the apply mutex */
 static atomic_bool s_recovery_pending;
 static atomic_uint s_refresh_generation, s_refresh_done;
 static portMUX_TYPE s_cache_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -105,6 +106,7 @@ void sa818_cfg_status(sa818_cfg_status_t *out)
     out->stage = atomic_load(&s_apply_stage);
     out->error = atomic_load(&s_apply_error);
     out->attempts = atomic_load(&s_apply_attempts);
+    out->group_confirmation = atomic_load(&s_group_confirmation);
     out->ready = sa818_cfg_tx_ready();
     out->recovery_pending = atomic_load(&s_recovery_pending);
     out->maintenance_pending = atomic_load(&s_refresh_generation) != atomic_load(&s_refresh_done);
@@ -233,7 +235,7 @@ esp_err_t sa818_cfg_validate(const sa818_cfg_t *cfg, char *log, size_t log_len)
             !memchr(cfg->rx_ctcss, 0, sizeof(cfg->rx_ctcss)) ||
             !ctcss_normalise(cfg->tx_ctcss, norm) || strcmp(norm, cfg->tx_ctcss) ||
             !ctcss_normalise(cfg->rx_ctcss, norm) || strcmp(norm, cfg->rx_ctcss)) {
-            why = "invalid stored tone code";
+            why = "unsupported TX/RX tone code; select a supported code";
         }
     }
     if (log && log_len) { snprintf(log, log_len, "%s", why ? why : "valid"); }
@@ -306,6 +308,54 @@ static bool ack_ok(const char *reply, const char *tag)
     if (!reply || strncmp(reply, tag, strlen(tag))) { return false; }
     const char *suffix = reply + strlen(tag);
     return !strcmp(suffix, ":0");
+}
+
+static bool group_matches(const char *reply, const sa818_profile_t *p)
+{
+    const char *tag = "+DMOREADGROUP";
+    const size_t tag_len = strlen(tag);
+    if (strncmp(reply, tag, tag_len) || (reply[tag_len] != ':' && reply[tag_len] != '=')) { return false; }
+    const char *field = reply + tag_len + 1;
+    char values[6][16];
+    for (int i = 0; i < 6; ++i) {
+        while (*field == ' ') { ++field; }
+        const size_t len = strcspn(field, ",");
+        if (!len || len >= sizeof(values[i]) || (field[len] == ',') != (i < 5)) { return false; }
+        memcpy(values[i], field, len);
+        size_t end = len;
+        while (end && values[i][end - 1] == ' ') { --end; }
+        values[i][end] = '\0';
+        if (i < 5) { field += len + 1; }
+    }
+    float tx, rx;
+    char actual_tx[16], actual_rx[16], expected_tx[16], expected_rx[16];
+    return values[0][0] == '0' + p->bandwidth && !values[0][1] &&
+        sa818_freq_parse(values[1], &tx) && sa818_freq_format(tx, actual_tx, sizeof(actual_tx)) &&
+        sa818_freq_parse(values[2], &rx) && sa818_freq_format(rx, actual_rx, sizeof(actual_rx)) &&
+        sa818_freq_format(p->tx_mhz, expected_tx, sizeof(expected_tx)) && !strcmp(actual_tx, expected_tx) &&
+        sa818_freq_format(p->rx_mhz, expected_rx, sizeof(expected_rx)) && !strcmp(actual_rx, expected_rx) &&
+        !strcmp(values[3], p->tx_ctcss) &&
+        values[4][0] == '0' + p->squelch && !values[4][1] &&
+        !strcmp(values[5], p->rx_ctcss);
+}
+
+static sa818_group_confirmation_t verify_group(const sa818_profile_t *p)
+{
+    char reply[96] = {0};
+    const esp_err_t err = sa818_cmd("AT+DMOREADGROUP", reply, sizeof(reply), 350);
+    if (err == ESP_OK && group_matches(reply, p)) {
+        s_read_group_supported = true;
+        return SA818_GROUP_VERIFIED;
+    }
+    if (err == ESP_OK && !strncmp(reply, "+DMOREADGROUP", sizeof("+DMOREADGROUP") - 1)) {
+        s_read_group_supported = true;
+    }
+    if (!s_read_group_supported &&
+        (err == ESP_ERR_TIMEOUT || (err == ESP_OK && !strcmp(reply, "ERROR")))) {
+        return SA818_GROUP_ACK_ONLY;
+    }
+    ESP_LOGW(TAG, "DMOREADGROUP verification failed (err=%d): %s", (int)err, reply);
+    return SA818_GROUP_READBACK_FAILED;
 }
 
 static bool profile_equal(const sa818_cfg_t *a, const sa818_cfg_t *b)
@@ -398,6 +448,14 @@ static esp_err_t apply_profile_locked(const sa818_cfg_t *cfg, bool persist, char
         atomic_store(&s_apply_stage, SA818_APPLY_TAIL);
         if (sa818_set_tail(false, reply, sizeof(reply)) != ESP_OK ||
             !ack_ok(reply, "+DMOSETTAIL")) { failed = "SETTAIL rejected or timed out"; }
+    }
+    if (!failed) {
+        atomic_store(&s_apply_stage, SA818_APPLY_READBACK);
+        const sa818_group_confirmation_t group = verify_group(&p);
+        atomic_store(&s_group_confirmation, group);
+        if (group == SA818_GROUP_READBACK_FAILED) { failed = "模块回读失败或收发参数不一致，等待恢复旧配置"; }
+    } else {
+        atomic_store(&s_group_confirmation, SA818_GROUP_UNKNOWN);
     }
     if (!failed && persist) {
         atomic_store(&s_apply_stage, SA818_APPLY_STORAGE);

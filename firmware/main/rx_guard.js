@@ -23,6 +23,7 @@
     root.className = 'subcard';
     root.innerHTML = `<div class="subcard-head"><span>发射后接收抑制 · 固定时间</span><span data-rg="state">等待手台状态</span></div>
       <div data-rg="form" hidden>
+        <p data-rg="last" hidden style="font-size:12px;color:var(--dim)"></p>
         <label style="display:flex;align-items:center;gap:8px;white-space:normal"><input type="checkbox" data-rg="enabled" style="flex:none">启用发射后接收抑制</label>
         <div class="row" style="flex-wrap:wrap;margin:8px 0">
           <label>保护时间</label><input data-rg="delay" type="number" min="0.001" max="60" step="0.001" inputmode="decimal" style="flex:1 1 88px;min-width:74px;max-width:130px">
@@ -91,7 +92,12 @@
         for (const c of root.querySelectorAll('input,select,button')) if (!c.dataset?.collapseKey) c.disabled = true;
         const result = await send(mode === 1 ? 'rx_guard_p2p' : 'rx_guard_relay', value);
         if (!result || !result.ok) throw Error(result && result.err || '保存失败，请重试');
-        lastStatus = {en, ms, sources, outputs};
+        const confirmed = result.rx_guard_config;
+        if (confirmed && (confirmed.mode !== mode || confirmed.en !== en || confirmed.ms !== ms ||
+            confirmed.sources !== sources || confirmed.outputs !== outputs)) {
+          throw Error('板端保存值不一致，请刷新后重试');
+        }
+        lastStatus = confirmed || {en, ms, sources, outputs};
         dirty = false;
         message('已保存；' + (en ? '下一次射频发射结束后生效' : '已关闭保护'));
       } catch (e) { message(e.message); }
@@ -105,6 +111,13 @@
       get('state').textContent = !known ? (lastStatus ? '状态暂缺 · 保留上次设置' : rg && rg.version !== 1 ? '设置版本暂不兼容' : '等待保护配置') :
         st.intercom && st.intercom.mode === mode && rg.blocked ? '保护中 · 剩余约 ' + formatDelay(rg.remaining_ms, 's') + ' 秒' :
         c.en ? (st.bridge && st.bridge.active && st.intercom && st.intercom.mode === mode ? '已启用 · 等待发射结束' : '已启用 · 桥接未就绪') : '已关闭';
+      const last = rg?.last;
+      const reasons = {armed:'保护中', expired:'已到期', bridge_inactive:'桥接未就绪',
+        disabled:'保护关闭', source_filtered:'来源未选中', context_changed:'模式或桥接状态已切换', rekeyed:'再次发射'};
+      get('last').hidden = !last?.rf_off_us || last.mode !== mode;
+      get('last').textContent = get('last').hidden ? '' :
+        '最近一次射频释放 · ' + (reasons[last.reason] || last.reason) +
+        (last.deadline_us ? ' · 使用 ' + last.ms + ' ms' : '');
       window.ORLCollapse?.setMeta?.('rx_guard_' + mode, get('state').textContent);
       if (known && !busy) {
         lastStatus = c;

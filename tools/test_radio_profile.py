@@ -109,7 +109,7 @@ static bool have_blob, have_band, fail_store;
 static bool bridge_open, bridge_reserved;
 static uint8_t stored_band;
 static unsigned blob_writes, band_writes, commands, command_step;
-static int fail_ack;
+static int fail_ack, readback_case;
 static sa818_profile_t last_group;
 static int last_volume, last_filters[3];
 static int pin_level[64], pin_mode[64];
@@ -192,6 +192,19 @@ esp_err_t sa818_set_group(const sa818_profile_t *p, char *out, size_t n) {
     assert(sa818_freq_pair_valid(sa818_cfg_band(), p->tx_mhz, p->rx_mhz));
     last_group = *p;
     command_step = 0; return ack(out, n, "+DMOSETGROUP");
+}
+esp_err_t sa818_cmd(const char *cmd, char *out, size_t n, int timeout) {
+    assert(!strcmp(cmd,"AT+DMOREADGROUP") && timeout >= 100 && !sa818_cfg_tx_ready());
+    if (readback_case == 0) { return ESP_ERR_TIMEOUT; }
+    char tx[16], rx[16];
+    assert(sa818_freq_format(last_group.tx_mhz,tx,sizeof(tx)));
+    assert(sa818_freq_format(last_group.rx_mhz,rx,sizeof(rx)));
+    snprintf(out,n,"+DMOREADGROUP%c%d, %s,%s,%s,%d,%s",
+        readback_case==2?'=':':', last_group.bandwidth,tx,rx,
+        readback_case==3?"0000":last_group.tx_ctcss,
+        readback_case==4?0:last_group.squelch,
+        readback_case==5?"0000":last_group.rx_ctcss);
+    return ESP_OK;
 }
 esp_err_t sa818_set_volume(int vol, char *out, size_t n) {
     last_volume = vol;
@@ -304,6 +317,38 @@ int main(int argc, char **argv) {
     assert(sa818_cfg_update(&cfg, log, sizeof(log)) != ESP_OK && !sa818_cfg_tx_ready());
     fail_store = false;
     assert(sa818_cfg_update(&cfg, log, sizeof(log)) == ESP_OK);
+    sa818_cfg_status_t tone_status;
+    sa818_cfg_status(&tone_status);
+    assert(tone_status.group_confirmation == SA818_GROUP_ACK_ONLY);
+    for (readback_case = 1; readback_case <= 2; ++readback_case) {
+        assert(sa818_cfg_update(&cfg, log, sizeof(log)) == ESP_OK);
+        sa818_cfg_status(&tone_status);
+        assert(tone_status.group_confirmation == SA818_GROUP_VERIFIED);
+    }
+    const sa818_cfg_t saved_before_mismatch = stored;
+    sa818_cfg_t changed_tones = cfg;
+    strcpy(changed_tones.tx_ctcss,"023I");
+    strcpy(changed_tones.rx_ctcss,"025N");
+    for (readback_case = 3; readback_case <= 5; ++readback_case) {
+        writes = blob_writes;
+        assert(sa818_cfg_update(&changed_tones, log, sizeof(log)) != ESP_OK);
+        sa818_cfg_status(&tone_status);
+        assert(!tone_status.ready && tone_status.recovery_pending &&
+               tone_status.group_confirmation == SA818_GROUP_READBACK_FAILED);
+        assert(blob_writes == writes && !memcmp(&stored,&saved_before_mismatch,sizeof(stored)));
+    }
+    readback_case = 0;
+    assert(sa818_cfg_update(&changed_tones, log, sizeof(log)) != ESP_OK);
+    readback_case = 1;
+    assert(sa818_cfg_apply(&saved_before_mismatch, log, sizeof(log)) == ESP_OK);
+    assert(!memcmp(&stored,&saved_before_mismatch,sizeof(stored)));
+    char tone[8], label[64];
+    assert(ctcss_normalise("88.5",tone) && !strcmp(tone,"0008"));
+    assert(ctcss_normalise("023i",tone) && !strcmp(tone,"023I"));
+    assert(!ctcss_normalise("001N",tone) && !ctcss_normalise("0012junk",tone));
+    assert(!ctcss_normalise("88.5junk",tone));
+    assert(strstr(ctcss_describe("023I",label,sizeof(label)), "DCS 023I"));
+    puts("PASS: documented tone validation, TX/RX/SQ group readback, ACK-only compatibility and rollback");
     sa818_cfg_t stale_refresh = stored, new_channel = stored;
     new_channel.rx_mhz += .0125f;
     assert(sa818_cfg_update(&new_channel, log, sizeof(log)) == ESP_OK);

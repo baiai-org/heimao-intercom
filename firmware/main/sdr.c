@@ -2,6 +2,7 @@
  * PTT is explicit and independent of PCM amplitude. A page session and a
  * monotonic transmission ID isolate delayed HTTP/WS traffic. See sdr.h. */
 #include "sdr.h"
+#include "rx_guard.h"
 #include "audio_i2s.h"   /* AUDIO_SAMPLE_RATE_HZ / AUDIO_PKT_SAMPLES */
 #include "audio_spectrum.h"
 
@@ -181,7 +182,10 @@ void sdr_rx_push(const int16_t *pcm, size_t n, bool enabled)
     if (s_on) { monitor_rx_rf(&s_monitor, pcm, n, enabled, now); }
     const bool delivered = s_monitor.rf_samples != before;
     portEXIT_CRITICAL(&s_mux);
-    if (delivered) { audio_spectrum_tap(SPECTRUM_RF_MONITOR, pcm, n); }
+    if (delivered) {
+        rx_guard_note_delivery(RX_GUARD_OUT_SDR);
+        audio_spectrum_tap(SPECTRUM_RF_MONITOR, pcm, n);
+    }
 }
 void sdr_rx_network_push(uint8_t mode, const int16_t *pcm, size_t n)
 {
