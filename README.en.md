@@ -19,11 +19,13 @@ An ESP32-S3 handheld that is simultaneously an **SA818S analog radio**, a **netw
 
 ## Downloads
 
-The [latest release](../../releases/latest) includes the following files.
+The development branch is based on r11-150. Devices connected in MQTT relay mode automatically publish their online status and public name. See the [MQTT relay protocol](docs/api/mqtt-relay.md) for third-party client integration.
 
-- `heimao-android-1.2.29-heimao.apk` for Android 7.0 and later
-- `heimao-full-r11-120.bin` for USB flashing
-- `heimao-app-OTA-r11-120.bin` for OTA updates
+The [latest release](../../releases/latest) lists the verified versions and download filenames.
+
+- `heimao-android-<version>-heimao.apk` for Android 7.0 and later
+- `heimao-full-r11-<number>.bin` for USB flashing
+- `heimao-app-OTA-r11-<number>.bin` for OTA updates
 - `heimao-flasher-1.1.5.exe` for flashing the external full image on Windows
 - `SHA256SUMS.txt` for checking the downloads
 - `update.json` for signed online updates
