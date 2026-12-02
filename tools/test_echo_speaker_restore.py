@@ -30,7 +30,7 @@ def monitor_fixture():
     preview_release = between(voice, "                if (s_preview_amp) {", "                /*\n                 * Analog bridge")
     bridge = between(voice, "                const size_t inj = voice_bridge_play", "\n            /*\n             * Which EQ bank")
     settle = between(voice, "            const bool echo_keyed = ptt_echo_keyed();", "            /*\n             * s_bypass_squelch")
-    dac = between(voice, "            if (rf_audio && (speaker_settling", "            if (denoise.active")
+    dac = between(voice, "            if (rf_audio && (!rf_profile_ready", "            if (denoise.active")
     return r'''
 #include "stubs.h"
 #include "bridge_echo.h"
@@ -70,6 +70,7 @@ static int cos_gpio_level(int pin) { assert(pin == s_sq_gpio); return !raw_cos; 
 static const char *TAG = "monitor";
 static int netcom_mode(void) { return 1; }
 static void sa818_cfg_arm_refresh(void) {}
+static bool board_ptt_is_asserted(void) { return rf_pin; }
 static size_t voice_bridge_play(int16_t *out, size_t m) {
     if (!network_pcm) { return 0; }
     for (size_t i = 0; i < m; ++i) { out[i] = -1200; }
@@ -92,7 +93,7 @@ static int monitor_block(bool cos_open, bool previewing) {
     s_blk_tx_processed = false;
 ''' + cos + "}\n" + preview + "} else {\n" + preview_release + bridge + r'''
     const bool injected = s_blk_injected;
-''' + settle + dac + r'''
+''' + settle + "const bool speaker_guard = (rx_blocked & RX_GUARD_OUT_SPK) != 0;\n" + dac + r'''
     return out[0];
 }
 

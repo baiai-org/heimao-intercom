@@ -59,11 +59,22 @@ esp_err_t device_name_init(void)
     return s_storage;
 }
 
-void device_name_get(device_name_t *out)
+static bool device_name_snapshot(device_name_t *out, bool wait)
 {
-    if (s_lock) { xSemaphoreTake(s_lock, portMAX_DELAY); }
+    if (s_lock && xSemaphoreTake(s_lock, wait ? portMAX_DELAY : 0) != pdTRUE) { return false; }
     *out = s_name;
     if (s_lock) { xSemaphoreGive(s_lock); }
+    return true;
+}
+
+void device_name_get(device_name_t *out)
+{
+    (void)device_name_snapshot(out, true);
+}
+
+bool device_name_try_get(device_name_t *out)
+{
+    return device_name_snapshot(out, false);
 }
 
 esp_err_t device_name_set(const char *name, uint32_t expected, device_name_t *out)

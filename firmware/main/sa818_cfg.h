@@ -77,13 +77,16 @@ esp_err_t sa818_cfg_update_changed(const sa818_cfg_t *before, const sa818_cfg_t 
                                   char *log, size_t log_len);
 typedef enum { SA818_APPLY_NONE, SA818_APPLY_BUSY, SA818_APPLY_GROUP,
     SA818_APPLY_VOLUME, SA818_APPLY_FILTER, SA818_APPLY_TAIL,
-    SA818_APPLY_STORAGE, SA818_APPLY_READY } sa818_apply_stage_t;
+    SA818_APPLY_STORAGE, SA818_APPLY_READY, SA818_APPLY_READBACK } sa818_apply_stage_t;
+typedef enum { SA818_GROUP_UNKNOWN, SA818_GROUP_ACK_ONLY,
+    SA818_GROUP_VERIFIED, SA818_GROUP_READBACK_FAILED } sa818_group_confirmation_t;
 typedef struct {
     unsigned revision, applied_revision, stage, attempts;
+    sa818_group_confirmation_t group_confirmation;
     int error;
     bool ready, recovery_pending, maintenance_pending;
 } sa818_cfg_status_t;
-/* Software ACK/commit state, never advertised as hardware parameter readback. */
+/* Profile commit state and the level of confirmation from the module. */
 void sa818_cfg_status(sa818_cfg_status_t *out);
 
 /* Keep the physical band and saved channels; clear the operating profile. */

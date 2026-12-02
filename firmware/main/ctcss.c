@@ -3,6 +3,7 @@
  */
 #include "ctcss.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,11 +40,14 @@ static const float TONES[] = {
 };
 #define TONE_COUNT ((int)(sizeof(TONES) / sizeof(TONES[0])))
 
+static bool dcs_code_supported(const char *code);
+
 float ctcss_hz_from_code(const char *code)
 {
     if (!code) {
         return 0.0f;
     }
+    if (strlen(code) != 4 || strspn(code, "0123456789") != 4) { return 0.0f; }
     const int n = atoi(code);
     if (n < 1 || n > TONE_COUNT) {
         return 0.0f;
@@ -118,7 +122,7 @@ bool ctcss_normalise(const char *input, char out[8])
                 break;
             }
         }
-        if (octal && len - 1 == 3) {
+        if (octal && len == 4 && dcs_code_supported(input)) {
             snprintf(out, 8, "%c%c%c%c", input[0], input[1], input[2],
                      (input[len - 1] == 'I' || input[len - 1] == 'i') ? 'I' : 'N');
             return true;
@@ -128,14 +132,16 @@ bool ctcss_normalise(const char *input, char out[8])
 
     /* A frequency: anything containing a decimal point, or a value above the
      * tone-number range. */
-    const bool decimal = (strchr(input, '.') != NULL);
-    const float value = strtof(input, NULL);
-    if (decimal || value > (float)TONE_COUNT) {
+    char *end;
+    errno = 0;
+    const float value = strtof(input, &end);
+    if (end == input || *end || errno == ERANGE ||
+        strspn(input, "0123456789.") != len) { return false; }
+    if (strchr(input, '.') || value > (float)TONE_COUNT) {
         return ctcss_code_from_hz(value, out);
     }
 
-    /* Otherwise it is a tone number. */
-    const int n = atoi(input);
+    const int n = (int)value;
     if (n >= 1 && n <= TONE_COUNT) {
         snprintf(out, 8, "%04d", n);
         return true;
@@ -181,6 +187,14 @@ static const char *DCS_CODES[] = {
     "631", "632", "654", "662", "664", "703", "712", "723", "731", "732", "734", "743", "754",
 };
 #define DCS_COUNT ((int)(sizeof(DCS_CODES) / sizeof(DCS_CODES[0])))
+
+static bool dcs_code_supported(const char *code)
+{
+    for (int i = 0; i < DCS_COUNT; ++i) {
+        if (!memcmp(code, DCS_CODES[i], 3)) { return true; }
+    }
+    return false;
+}
 
 int ctcss_dcs_list_json(char *out, size_t out_len)
 {

@@ -87,6 +87,7 @@ typedef enum esp_mqtt_event_id_t {
                                  All fields from the esp_mqtt_event_t type could be used to pass
                                  an additional context data to the handler.
                                  */
+    MQTT_EVENT_CONNECTED_TICK, /*!< Optional periodic event from the connected MQTT task. */
 } esp_mqtt_event_id_t;
 
 /**
@@ -198,6 +199,7 @@ typedef struct esp_mqtt_event_t {
     int topic_len; /*!< Length of the topic for this event associated with this
                     event */
     int msg_id;    /*!< *MQTT* messaged id of message */
+    int reason_code; /*!< MQTT 5 reason code for PUBACK or server DISCONNECT. */
     int session_present; /*!< *MQTT* session_present flag for connection event */
     esp_mqtt_error_codes_t
     *error_handle; /*!< esp-mqtt error handle including esp-tls errors as well
@@ -313,6 +315,7 @@ typedef struct esp_mqtt_client_config_t {
             int msg_len; /*!< LWT message length, if msg isn't NULL terminated must have the correct length */
             int qos;     /*!< LWT message QoS */
             int retain;  /*!< LWT retained message flag */
+            bool publish_on_stop; /*!< MQTT 5: ask the broker to publish the Will on stop. */
         } last_will; /*!< Last will configuration */
         bool disable_clean_session; /*!< *MQTT* clean session, default clean_session is true */
         int keepalive;              /*!< *MQTT* keepalive, default is 120 seconds
@@ -324,6 +327,7 @@ typedef struct esp_mqtt_client_config_t {
                         keepalive feature, but uses a default keepalive period */
         esp_mqtt_protocol_ver_t protocol_ver; /*!< *MQTT* protocol version used for connection.*/
         int message_retransmit_timeout; /*!< timeout for retransmitting of failed packet */
+        bool drop_outbox_on_disconnect; /*!< Discard outgoing packets from the ended connection. */
     } session; /*!< *MQTT* session configuration. */
     /**
      * Network related configuration
@@ -345,6 +349,7 @@ typedef struct esp_mqtt_client_config_t {
     struct task_t {
         int priority;   /*!< *MQTT* task priority*/
         int stack_size; /*!< *MQTT* task stack size*/
+        unsigned connected_tick_ms; /*!< Interval for MQTT_EVENT_CONNECTED_TICK (0 disables it). */
     } task; /*!< FreeRTOS task configuration.*/
     /**
      * Client buffer size configuration
@@ -650,6 +655,9 @@ esp_err_t esp_mqtt_client_unregister_event(esp_mqtt_client_handle_t client, esp_
  *         0 on wrong initialization
  */
 int esp_mqtt_client_get_outbox_size(esp_mqtt_client_handle_t client);
+
+/** Disable the configured Will before the next CONNECT, e.g. on CONNACK refusal. */
+esp_err_t esp_mqtt_client_disable_will(esp_mqtt_client_handle_t client);
 
 /**
  * @brief Dispatch user event to the mqtt internal event loop

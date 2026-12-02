@@ -1644,6 +1644,7 @@ static void monitor_task(void *arg)
 
             const bool echo_keyed = ptt_echo_keyed();
             const bool echo_settle = bridge_echo_settling();
+            const bool rf_profile_ready = sa818_cfg_tx_ready() && !board_ptt_is_asserted();
             const uint8_t rx_blocked = rx_guard_blocked_at(block_start) |
                 (echo_settle ? (RX_GUARD_OUT_NET | RX_GUARD_OUT_SPK) : 0u);
             const bool rf_audio = !previewing && !sdr_tailing && !injected &&
@@ -1698,7 +1699,8 @@ static void monitor_task(void *arg)
             if (rf_audio && s_mod_sq_open && !echo_settle && bridge_echo_waiting()) {
                 bridge_echo_cancel();
             }
-            rf_forward_block(out, (size_t)m, rf_audio, rx_blocked, block_start);
+            if (!rf_profile_ready) { s_rf_prefix_n = 0; }
+            rf_forward_block(out, (size_t)m, rf_audio && rf_profile_ready, rx_blocked, block_start);
 
             /*
              * SDR mode: follow the same module squelch state as RF -> network.
@@ -1722,11 +1724,12 @@ static void monitor_task(void *arg)
             memcpy(diag_common, out, (size_t)m * sizeof(int16_t));
             const bool speaker_guard = (rx_blocked & RX_GUARD_OUT_SPK) != 0;
             speaker_denoise_render(&denoise, out, (size_t)m,
-                rf_audio && !speaker_settling && !speaker_guard && !s_amp_noise_test && s_ab_gate_ms <= 0);
+                rf_audio && rf_profile_ready && !speaker_settling && !speaker_guard &&
+                !s_amp_noise_test && s_ab_gate_ms <= 0);
             if (!ptt_bridge_keyed() && !echo_keyed) {
                 voice_speaker_apply(out, (size_t)m);
             }
-            if (rf_audio && (speaker_settling || (rx_blocked & RX_GUARD_OUT_SPK))) {
+            if (rf_audio && (!rf_profile_ready || speaker_settling || speaker_guard)) {
                 memset(out, 0, (size_t)m * sizeof(int16_t));
             }
             if (denoise.active && !speaker_denoise_route(&denoise)) {
@@ -1752,12 +1755,16 @@ static void monitor_task(void *arg)
                 spectrum_path = netcom_mode() == NETCOM_MODE_NETP2P ?
                     (on_rf ? SPECTRUM_P2P_RF : SPECTRUM_P2P_SPEAKER) :
                     (on_rf ? SPECTRUM_MQTT_RF : SPECTRUM_MQTT_SPEAKER);
-            } else if (diag_receive && !speaker_settling && !speaker_guard) {
+            } else if (diag_receive && rf_profile_ready && !speaker_settling && !speaker_guard) {
                 spectrum_path = SPECTRUM_RF_SPEAKER;
             }
             const esp_err_t write_err = write_deadline ?
                 audio_i2s_write_until(out, (size_t)m, write_deadline) : audio_i2s_write(out, (size_t)m);
             if (write_err == ESP_OK && spectrum_path != SPECTRUM_AUTO) {
+                if (spectrum_path == SPECTRUM_RF_SPEAKER && rf_audio &&
+                    !s_amp_noise_test && s_ab_gate_ms <= 0) {
+                    rx_guard_note_delivery(RX_GUARD_OUT_SPK);
+                }
                 audio_spectrum_tap_session(spectrum_path, spectrum_session, out, (size_t)m);
             }
             if (net_tailing && write_err != ESP_OK) { voice_net_tail_stop(); }

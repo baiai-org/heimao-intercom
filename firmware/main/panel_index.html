@@ -6408,6 +6408,13 @@ function toneFeedback(direction, message, bad = false) {
   node.textContent = Object.entries(state).map(([key,item]) => (key==='tx'?'发射':'接收')+'亚音：'+item.message).join('；');
   node.style.color = Object.values(state).some(item=>item.bad) ? 'var(--rose)' : 'var(--dim)';
 }
+function toneConfirmation(state, rx) {
+  const text = state?.group_confirmation === 2 ? '模块参数回读一致，已保存' :
+    state?.group_confirmation === 1 ? '模块应答并保存，参数未回读' :
+    state ? '手台已确认并保存' : '设置请求已接受';
+  return rx && $('sq').value === '0' ? text + ' · 当前为 SQ 0 监听档' : text;
+}
+
 async function pushTx() {
   let value;
   try { value = toneToSendTx(); }
@@ -6418,7 +6425,7 @@ async function pushTx() {
     const result = await cmd('ctcss_tx', value);
     const state = result && result.rf_config;
     const confirmed = result && result.ok && (!state || (state.ready && state.revision===state.applied_revision));
-    toneFeedback('tx', confirmed ? (state ? '手台已确认并保存' : '设置请求已接受') :
+    toneFeedback('tx', confirmed ? toneConfirmation(state, false) :
       '未确认 · '+(result && result.err || '请查看手台当前状态'), !confirmed);
     return result;
   } finally { if (--subWrites === 0) { subPendingUntil = 0; last = ''; setTimeout(refresh, 0); } }
@@ -6434,7 +6441,7 @@ async function pushRx() {
     const result = await cmd('ctcss_rx', value);
     const state = result && result.rf_config;
     const confirmed = result && result.ok && (!state || (state.ready && state.revision===state.applied_revision));
-    toneFeedback('rx', confirmed ? (state ? '手台已确认并保存' : '设置请求已接受') :
+    toneFeedback('rx', confirmed ? toneConfirmation(state, true) :
       '未确认 · '+(result && result.err || '请查看手台当前状态'), !confirmed);
     return result;
   } finally { if (--subWrites === 0) { subPendingUntil = 0; last = ''; setTimeout(refresh, 0); } }

@@ -89,6 +89,51 @@ int main(void){
     ptt_bridge_key(false);advance_ms(1233);assert(status().remaining_ms==1); // repeated OFF never extends
     clock_us=ended+1234000;assert(rx_guard_blocked()==0); // exact expiry, no wait for COS
     assert(rx_guard_blocked_at(ended+1233999)==7); // a block begun during inhibit is discarded
+    // Both routing modes, all real PTT origins, two time values and every output.
+    const unsigned origins[] = {RX_GUARD_NETWORK, RX_GUARD_SDR, RX_GUARD_TALK};
+    for (unsigned mode = 1; mode <= 2; ++mode) {
+        rx_guard_context(mode, true);
+        for (unsigned i = 0; i < sizeof(origins) / sizeof(origins[0]); ++i) {
+            for (unsigned duration = 500; duration <= 3000; duration += 2500) {
+                const unsigned mask = (1u << i) | RX_GUARD_OUT_NET;
+                char value[32];
+                snprintf(value,sizeof(value),"1,%u,%u,%u",duration,origins[i],mask);
+                assert(rx_guard_configure(mode,value)==ESP_OK);
+                if (origins[i]==RX_GUARD_NETWORK) { network_over(); }
+                else if (origins[i]==RX_GUARD_SDR) {
+                    assert(ptt_source_key(PTT_OWNER_SDR,99,true));
+                    advance_ms(20);
+                    ptt_sdr_unkey(99);
+                    ptt_release(PTT_OWNER_SDR,99);
+                } else {
+                    idle();
+                    assert(ptt_request_tx(100)==ESP_OK);
+                    advance_ms(30);ptt_tick();assert(rf_pin);
+                    ptt_request_rx();
+                }
+                const int64_t released = clock_us;
+                assert(status().last.rf_off_us==released && status().last.mode==mode);
+                assert(status().last.sources==origins[i] && status().last.outputs==mask);
+                rx_guard_note_delivery(RX_GUARD_OUT_NET);
+                assert(!status().last.first_net_ms);
+                advance_ms(duration-1);
+                assert(rx_guard_blocked()==mask);
+                advance_ms(1);
+                assert(!rx_guard_blocked() && rx_guard_blocked_at(released+duration*1000-1)==mask);
+                rx_guard_note_delivery(RX_GUARD_OUT_NET);
+                rx_guard_note_delivery(RX_GUARD_OUT_SDR);
+                rx_guard_note_delivery(RX_GUARD_OUT_SPK);
+                assert(status().last.reason==RX_GUARD_EXPIRED && status().last.first_net_ms==duration);
+                assert(status().last.first_sdr_ms==((mask&RX_GUARD_OUT_SDR)?duration:0));
+                assert(status().last.first_speaker_ms==((mask&RX_GUARD_OUT_SPK)?duration:0));
+                idle();
+            }
+        }
+    }
+    assert(ptt_source_key(PTT_OWNER_NETWORK,1,true));
+    rx_guard_context(1,true);ptt_bridge_key(false);
+    assert(status().last.reason==RX_GUARD_CONTEXT_CHANGED && !rx_guard_blocked());
+    assert(rx_guard_configure(1,"1,1234,7,7")==ESP_OK);
     // A second physical TX interrupts the old timer and starts a fresh one.
     network_over();advance_ms(500);assert(ptt_source_key(PTT_OWNER_NETWORK,1,true));assert(rx_guard_blocked()==0);
     advance_ms(800);ptt_bridge_key(false);assert(status().remaining_ms==1234);

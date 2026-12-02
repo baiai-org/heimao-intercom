@@ -2,6 +2,12 @@ package net.openradiolink.app
 
 import org.json.JSONObject
 import java.io.IOException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.transformLatest
 
 internal enum class RadioActivity { IDLE, RECEIVE, TRANSMIT }
 internal class PttRejected(val reason:String):IOException(reason)
@@ -55,6 +61,21 @@ internal object RadioStateRules {
         "hold_limit"->"已达到手台的单次发话时限，发话已结束。"
         "expired","session_expired"->"手机通联会话已过期，请重新开启收听后发话。"
         else->"当前处于${modeName(mode)}模式，手台拒绝了本次发话（${reason.ifBlank{"未提供原因"}}）。请检查连接与手台端状态后重试。"
+    }
+
+    const val HOME_RX_HOLD_MS = 300L
+
+    /** Hold the card only across RX to idle. A new sample cancels the pending transition. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun homeCardActivity(samples: Flow<RadioActivity>): Flow<RadioActivity> = flow {
+        var displayed = RadioActivity.IDLE
+        samples.distinctUntilChanged().transformLatest { next ->
+            if (displayed == RadioActivity.RECEIVE && next == RadioActivity.IDLE) {
+                delay(HOME_RX_HOLD_MS)
+            }
+            displayed = next
+            emit(next)
+        }.distinctUntilChanged().collect { emit(it) }
     }
 
     private fun JSONObject.flag(path:String)=value(path) in listOf("1","true")

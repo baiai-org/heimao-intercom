@@ -209,20 +209,22 @@ static void pad_apply(void)
         return;
     }
     const bool machine = (s_state == PTT_TX) && s_rf_keying;
-    const bool keyed = !s_rebooting && (machine || s_bridge_keyed || s_echo_keyed);
-    board_ptt_assert(keyed);
-    if (keyed != s_traced_pad) {
-        s_traced_pad = keyed;
-        ptt_trace_note(keyed ? PTT_TRACE_RF_ON : PTT_TRACE_RF_OFF, (unsigned)s_owner,
-                       s_owner_token, machine ? 1 : (s_echo_keyed && !s_bridge_keyed ? 3 : 2));
-    }
+    const bool keyed = !s_rebooting && (machine || s_bridge_keyed || s_echo_keyed) &&
+                       sa818_cfg_tx_ready();
     /* Observe the OR of both domains, never a logical/network-only TX or an
      * OFF request that did not actually release the physical transmitter.
      * Pseudo-echo uses source=0 so its release does NOT arm user rx_guard. */
     const uint8_t source = machine ? RX_GUARD_TALK :
         (s_echo_keyed && !s_bridge_keyed ? 0u :
         (s_owner == PTT_OWNER_SDR ? RX_GUARD_SDR : RX_GUARD_NETWORK));
+    /* Publish the guard before RX becomes visible to the audio task. */
     rx_guard_rf_state(keyed, source);
+    board_ptt_assert(keyed);
+    if (keyed != s_traced_pad) {
+        s_traced_pad = keyed;
+        ptt_trace_note(keyed ? PTT_TRACE_RF_ON : PTT_TRACE_RF_OFF, (unsigned)s_owner,
+                       s_owner_token, machine ? 1 : (s_echo_keyed && !s_bridge_keyed ? 3 : 2));
+    }
 }
 
 /* The one and only place the machine keys the radio. */

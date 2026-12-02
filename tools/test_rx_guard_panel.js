@@ -58,7 +58,18 @@ function fixture(mode = 1) {
   let finish; f.setReply(() => new Promise(resolve => {finish = resolve;}));
   const pending = f.get('save').onclick(); assert.equal(f.get('save').disabled, true);
   await f.get('save').onclick(); assert.equal(f.calls.length, 3, 'double save must not send twice');
-  finish({ok: true}); await pending;
+  finish({ok: true, rx_guard_config: {mode: 2, en: 1, ms: 2000, sources: 7, outputs: 7}}); await pending;
+  assert.match(f.get('message').textContent, /板端保存值不一致/);
+  {
+    const matching = fixture();
+    matching.view.sync(matching.state);
+    matching.setReply(async () => ({ok: true, rx_guard_config: {mode: 1, en: 1, ms: 1234, sources: 7, outputs: 7}}));
+    await matching.get('save').onclick();
+    assert.match(matching.get('message').textContent, /下一次射频发射结束后生效/);
+    matching.state.rx_guard.last = {mode: 1, rf_off_us: 42, deadline_us: 1234042, ms: 1234, reason: 'expired'};
+    matching.view.sync(matching.state);
+    assert.match(matching.get('last').textContent, /已到期.*1234 ms/);
+  }
   f.state.rx_guard.blocked = 7; f.state.rx_guard.remaining_ms = 37; f.view.sync(f.state);
   assert.match(f.get('state').textContent, /0.037/);
   f.view.sync({}); assert.equal(f.get('form').hidden, false); assert.equal(f.get('save').disabled, true); assert.match(f.get('state').textContent, /状态暂缺/); await f.get('save').onclick(); assert.equal(f.calls.length, 3);

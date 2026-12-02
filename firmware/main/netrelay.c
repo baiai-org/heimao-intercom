@@ -7,27 +7,18 @@
  *   publish  orl/tx/<device_id>             (this device's audio)
  *   subscribe orl/tx/+                      (every device publishing there)
  *
- * <device_id> is the last three MAC bytes in hex, the same value esp-mqtt
- * already uses as the default client id.  The broker is plain MQTT 3.1.1,
- * anonymous, QoS 0, no TLS on the first pass.  A message published by a
- * device also comes back to it through the wildcard subscription, so the
- * sender is filtered out by the MAC in the frame header (the topic alone
- * is not the source of truth).
+ * <device_id> is the last three MAC bytes in lowercase hex. Voice uses
+ * MQTT 5 over TCP, QoS 0, No Local and a second self-filter on the full MAC.
+ * Devices announce a retained name and identity on orl/presence/<device_id>.
  *
  * There is no room/group number here: the EMQX server is the scope.  Whoever
  * is connected to that broker and subscribes to orl/tx/+ hears the traffic,
  * which is what the mode is for.  (Removed 2026-10-16; the topic used to be
  * orl/<room>/tx/<id>.)
  *
- * The frame format is the same 14-byte header plus u-law payload the NET-P2P
- * engine uses:
- *
- *   14-byte header (magic / reserved / seq / sender MAC / flags) + 232 x u-law
- *   samples (29 ms at 8 kHz).
- *
- * The receive side is the same seq-stamped jitter buffer and playback task
- * as netp2pnet: one 29 ms packet per loop, the blocking I2S write locking the
- * task to the sample clock, and an amplifier that follows the audio level.
+ * A publish can contain several complete frames: a 14-byte header and
+ * 80 bytes of 16 kHz, 20 ms mono Opus per frame. The receive path uses
+ * per-source ordering and a six-frame playback cushion.
  */
 #include "netrelay.h"
 #include "radio_led.h"
@@ -54,6 +45,9 @@
 #include "audio_spectrum.h"
 #include "board_hw.h"
 #include "bridge.h"
+#include "cJSON.h"
+#include "device_name.h"
+#include "maintenance_clock.h"
 #include "net_audio_denoise.h"
 #include "ptt.h"
 #include "tx_timeout.h"
@@ -196,6 +190,108 @@ static const char *device_id(void)
     snprintf(s_device_id, sizeof(s_device_id), "%02x%02x%02x",
              s_mac[3], s_mac[4], s_mac[5]);
     return s_device_id;
+}
+
+/* Edited only by the MQTT task while the client is running. */
+static struct {
+    char topic[sizeof("orl/presence/ffffff")];
+    bool will_enabled;
+    bool subscribed;
+    bool denied;
+    bool sent;
+    bool timestamp_known;
+    uint32_t revision;
+    int pending_id;
+} s_presence;
+
+static void relay_presence_reset_connection(void)
+{
+    s_presence.subscribed = false;
+    s_presence.denied = false;
+    s_presence.sent = false;
+    s_presence.pending_id = 0;
+}
+
+static bool relay_presence_will_rejected(int reason)
+{
+    return reason == MQTT5_NOT_AUTHORIZED || reason == MQTT5_TOPIC_NAME_INVALID ||
+           reason == MQTT5_RETAIN_NOT_SUPPORT || reason == MQTT5_QOS_NOT_SUPPORT;
+}
+
+static void relay_presence_retry_without_will(int reason)
+{
+    if (s_presence.will_enabled && esp_mqtt_client_disable_will(s_client) == ESP_OK) {
+        s_presence.will_enabled = false;
+        ESP_LOGW(TAG, "presence Will rejected (0x%02x); retrying voice connection", reason);
+    }
+}
+
+static bool relay_presence_json(char *payload, size_t capacity, const char *name, int64_t utc)
+{
+    char mac[13];
+    snprintf(mac, sizeof(mac), "%02x%02x%02x%02x%02x%02x",
+             s_mac[0], s_mac[1], s_mac[2], s_mac[3], s_mac[4], s_mac[5]);
+    char fallback[sizeof("黑猫-ffffff")];
+    if (!name[0]) {
+        snprintf(fallback, sizeof(fallback), "黑猫-%s", s_device_id);
+        name = fallback;
+    }
+    cJSON *member = cJSON_CreateObject();
+    const bool ok = member &&
+        cJSON_AddStringToObject(member, "id", s_device_id) &&
+        cJSON_AddStringToObject(member, "mac", mac) &&
+        cJSON_AddStringToObject(member, "user", "") &&
+        cJSON_AddStringToObject(member, "nick", name) &&
+        cJSON_AddStringToObject(member, "kind", "heimao") &&
+        cJSON_AddNumberToObject(member, "ts", (double)utc) &&
+        cJSON_PrintPreallocated(member, payload, (int)capacity, false);
+    cJSON_Delete(member);
+    return ok;
+}
+
+static void relay_presence_publish(void)
+{
+    if (!s_presence.will_enabled || !s_presence.subscribed ||
+            s_presence.denied || s_presence.pending_id) {
+        return;
+    }
+    device_name_t name;
+    if (!device_name_try_get(&name)) {
+        return; /* A local name save can be holding the lock across NVS commit. */
+    }
+    const int64_t utc = maintenance_clock_get().utc;
+    if (s_presence.sent && name.revision == s_presence.revision &&
+            (s_presence.timestamp_known || !utc)) {
+        return;
+    }
+    char payload[384];
+    if (!relay_presence_json(payload, sizeof(payload), name.name, utc)) {
+        ESP_LOGW(TAG, "could not encode presence payload");
+        return;
+    }
+    /* Queue on the MQTT task; the audio producers never wait on presence I/O. */
+    const int id = esp_mqtt_client_enqueue(s_client, s_presence.topic, payload,
+                                          (int)strlen(payload), 1, true, false);
+    if (id <= 0) {
+        ESP_LOGW(TAG, "presence could not be queued (%d)", id);
+        return;
+    }
+    s_presence.pending_id = id;
+    s_presence.sent = true;
+    s_presence.timestamp_known = utc != 0;
+    s_presence.revision = name.revision;
+}
+
+static void relay_presence_puback(int id, int reason)
+{
+    if (!s_presence.pending_id || id != s_presence.pending_id) {
+        return;
+    }
+    s_presence.pending_id = 0;
+    if (reason < 0 || reason >= 0x80) {
+        s_presence.denied = true;
+        ESP_LOGW(TAG, "presence publish rejected (reason %d)", reason);
+    }
 }
 
 /* ------------------------------------------------------------- peers */
@@ -425,6 +521,10 @@ static void relay_mqtt_handler(void *arg, esp_event_base_t base,
     case MQTT_EVENT_ERROR: {
         const int rc = ev->error_handle
                            ? (int)ev->error_handle->connect_return_code : -1;
+        if (ev->error_handle && ev->error_handle->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED &&
+                relay_presence_will_rejected(rc)) {
+            relay_presence_retry_without_will(rc);
+        }
         const bool authentication = rc == MQTT_CONNECTION_REFUSE_BAD_USERNAME ||
             rc == MQTT_CONNECTION_REFUSE_NOT_AUTHORIZED || rc == 0x86 || rc == 0x87;
         const bool dns = ev->error_handle &&
@@ -449,6 +549,7 @@ static void relay_mqtt_handler(void *arg, esp_event_base_t base,
         break;
     }
     case MQTT_EVENT_CONNECTED:
+        relay_presence_reset_connection();
         s_connected = true;
         s_last_err[0] = '\0';
         relay_link_set(s_attempts > 1 ? "reconnecting" : "connecting", "subscribing");
@@ -459,18 +560,38 @@ static void relay_mqtt_handler(void *arg, esp_event_base_t base,
     case MQTT_EVENT_SUBSCRIBED: {
         const bool accepted = ev->data && ev->data_len == 1 &&
                               (uint8_t)ev->data[0] <= 2;
+        bool subscribed = false;
         portENTER_CRITICAL(&s_link_mux);
         if (s_connected && s_sub_deadline_ms && ev->msg_id == s_sub_id) {
             s_link = accepted ? (netrelay_link_t){ "connected", "" } :
                                 (netrelay_link_t){ "error", "subscribe_failed" };
             s_sub_id = 0;
             s_sub_deadline_ms = 0;
+            subscribed = accepted;
         }
         portEXIT_CRITICAL(&s_link_mux);
+        if (subscribed) {
+            s_presence.subscribed = true;
+            relay_presence_publish();
+        }
         break;
     }
 
+    case MQTT_EVENT_CONNECTED_TICK:
+        relay_presence_publish();
+        break;
+
+    case MQTT_EVENT_PUBLISHED:
+        relay_presence_puback(ev->msg_id, ev->reason_code);
+        break;
+
     case MQTT_EVENT_DISCONNECTED:
+        if (relay_presence_will_rejected(ev->reason_code) &&
+                (s_presence.pending_id || ev->reason_code == MQTT5_RETAIN_NOT_SUPPORT ||
+                 ev->reason_code == MQTT5_QOS_NOT_SUPPORT)) {
+            relay_presence_retry_without_will(ev->reason_code);
+        }
+        relay_presence_reset_connection();
         s_connected = false;
         if (!s_last_err[0]) { relay_link_set("disconnected", ""); }
         ESP_LOGW(TAG, "broker disconnected -- auto-reconnect, resubscribe on reconnect");
@@ -1179,12 +1300,24 @@ static esp_err_t relay_start(const netcom_cfg_t *cfg)
     if (!s_rx_mux) { return ESP_ERR_NO_MEM; }
     net_endpoint_format(&cfg->broker, s_uri, sizeof(s_uri));
     ESP_LOGI(TAG, "connecting to broker %s as %s", s_uri, device_id());
+    memset(&s_presence, 0, sizeof(s_presence));
+    snprintf(s_presence.topic, sizeof(s_presence.topic), "orl/presence/%s", s_device_id);
+    s_presence.will_enabled = true;
 
     esp_mqtt_client_config_t mcfg = {
         .broker.address.hostname = cfg->broker.host,
         .broker.address.port = cfg->broker.port,
         .broker.address.transport = MQTT_TRANSPORT_OVER_TCP,
         .session.keepalive = 30,
+        .session.last_will = {
+            .topic = s_presence.topic,
+            .msg = "",
+            .qos = 1,
+            .retain = true,
+            .publish_on_stop = true,
+        },
+        .session.drop_outbox_on_disconnect = true,
+        .task.connected_tick_ms = 1000,
         /*
          * The broker is on the LAN: a TCP connect either completes in
          * milliseconds or the broker is down.  The IDF defaults (10 s

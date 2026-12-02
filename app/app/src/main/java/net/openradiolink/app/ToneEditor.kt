@@ -98,8 +98,8 @@ private fun toneLabel(code:String,tones:List<Pair<String,String>>):String = when
                 Button(onClick={
                     val v=compose();saving=true
                     manager.action(p.id){try{
-                        set("ctcss_${direction}",v)
-                        withContext(Dispatchers.Main){open=false;manager.message("${label} 已保存")}
+                        val result = setTone(direction, v)
+                        withContext(Dispatchers.Main){open=false;manager.message("$label · $result")}
                     }catch(e:CancellationException){throw e}catch(e:Exception){withContext(Dispatchers.Main){error=e.message ?: "保存失败"};throw e}
                     finally{withContext(Dispatchers.Main){saving=false}}}
                 },enabled=s.connected&&!s.maintenance&&!saving,shape=RoundedCornerShape(17.dp),modifier=Modifier.fillMaxWidth().heightIn(min=56.dp)){Text(if(saving)"正在保存…" else "保存")}

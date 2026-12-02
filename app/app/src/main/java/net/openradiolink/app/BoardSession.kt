@@ -341,6 +341,16 @@ class BoardSession(
                 refresh()
                 check(view.value.status.optInt("spk",-1)==value.toInt()) { "手台喇叭档位未确认" }
             }
+            "rx_guard_p2p", "rx_guard_relay" -> {
+                val mode = if (key == "rx_guard_p2p") 1 else 2
+                val stored = response.optJSONObject("rx_guard_config")
+                refresh()
+                val confirmed = if (stored == null) RxGuardRules.read(view.value.status, mode)
+                    else RxGuardRules.readConfig(stored).takeIf { stored.optInt("mode") == mode }
+                check(confirmed != null && RxGuardRules.encode(confirmed) == value) {
+                    "板端防回波保存值不一致，请刷新后重试"
+                }
+            }
             "tail" -> check(acceptTail(response).id == value.toInt()) { "尾音类型回读不一致" }
             "tail_modes" -> check(acceptTail(response).modes == value.toInt()) { "尾音应用模式回读不一致" }
             "tail_gain_db" -> check(acceptTail(response).gainDb == value.toInt()) { "尾音音量回读不一致" }
@@ -350,6 +360,23 @@ class BoardSession(
             }
             else -> refresh()
         }
+    }
+
+    suspend fun setTone(direction: String, value: String): String {
+        require(direction == "rx" || direction == "tx")
+        val key = "ctcss_$direction"
+        set(key, value)
+        val status = view.value.status
+        check(status.value("freq.$key") == value) { "板端亚音保存值与本次设置不一致" }
+        val radioConfig = status.optJSONObject("rf_config")
+        val confirmation = radioConfig?.optInt("group_confirmation")
+        val message = when (confirmation) {
+            2 -> "模块参数回读一致，已保存"
+            1 -> "模块应答并保存，参数未回读"
+            else -> "板端已保存"
+        }
+        return if (direction == "rx" && status.value("freq.sq") == "0") "$message · 当前为 SQ 0 监听档"
+            else message
     }
 
     private suspend fun txTimeoutRadio(): JSONObject {

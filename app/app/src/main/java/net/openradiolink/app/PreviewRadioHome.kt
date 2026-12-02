@@ -52,7 +52,18 @@ import kotlin.math.roundToInt
     chooseDevice: () -> Unit,
     onScrolled: (Boolean) -> Unit = {},
 ) {
-    val activity = RadioStateRules.activity(s.connected, s.ptt, s.status, s.activity.sample)
+    val rawActivity = RadioStateRules.activity(s.connected, s.ptt, s.status, s.activity.sample)
+    val latestActivity by rememberUpdatedState(rawActivity)
+    val boot = s.activity.sample?.bootId
+    var displayed by remember(p.id, boot, s.connected) { mutableStateOf(rawActivity) }
+    LaunchedEffect(p.id, boot, s.connected) {
+        RadioStateRules.homeCardActivity(snapshotFlow { latestActivity }).collect { displayed = it }
+    }
+    val activity = if (s.connected && rawActivity == RadioActivity.IDLE && displayed == RadioActivity.RECEIVE) {
+        displayed
+    } else {
+        rawActivity
+    }
     LaunchedEffect(activity, s.connected) {
         if (BuildConfig.DEBUG) {
             withFrameNanos { }
@@ -192,7 +203,7 @@ import kotlin.math.roundToInt
                             Surface(color = statePillFill, shape = RoundedCornerShape(8.dp)) {
                                 Row(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     if (active) {
-                                        Box(Modifier.size(7.dp).background(Color.White.copy(alpha = pulseAlpha), CircleShape))
+                                        Box(Modifier.size(7.dp).background(Color.White.copy(alpha = if (activity == RadioActivity.RECEIVE) 1f else pulseAlpha), CircleShape))
                                     }
                                     Text(
                                         when (activity) {
@@ -228,7 +239,7 @@ import kotlin.math.roundToInt
                 // RF Signal Level Meter Card (24-segment bar + dBm, directly below VFO Hero Card)
                 RfLevelMeterCard(
                     rssi = RadioUiRules.effectiveRssi(s.connected, s.activity.sample, s.live, s.status),
-                    transmitting = activity == RadioActivity.TRANSMIT,
+                    transmitting = rawActivity == RadioActivity.TRANSMIT,
                 )
 
                 // Bento 2 Shortcut Liquid Glass Cards
