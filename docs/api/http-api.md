@@ -115,7 +115,7 @@ GET 无参数，返回设备身份与能力，是客户端连接后的第一个�
 | 复位 | `rst`（`poweron`/`sw`/`panic`/`brownout`/`task_wdt`…） |
 | Wi-Fi | `wifi.connected/ip/ip6/ip6all/ssid/state/rssi/disc/disc_reason/disc_age_s/ap/ap_ip/ap_ssid/host` |
 | 模式 | `mode`（`off` / `MONITOR (radio -> speaker)` / `TALK (...)`）、`ptt`（`IDLE`/`PREPARE`/`TX`/`TAIL`/`FAULT`/`TX(BRIDGE)`） |
-| 电平 | `rssi`、`peak`、`sql_open`、`mod_sq` |
+| 电平 | `rssi`、`rf_rx_dbm`、`rssi_age_ms`、`peak`、`sql_open`、`mod_sq` |
 | 音频 | `eq_spk[6]`、`eq_mic[6]`、`clip`、`ovf`、`underruns`、`gain`、`txgain`、`ntxgain`、`bgtx`、`cvol`、`spk`、`micgain`、`mic_db`、`adcvol`、`sqgate`、`rxnetgain`、`txpre`、`audio_rate` |
 | 资源 | `tx_count`、`uptime`、`heap`、`heapInt`、`heapIntMax`、`psram` |
 | 电台 | `freq.tx/rx/bw/sq/vol/ctcss_tx/ctcss_rx/power/flt[3]` |
@@ -130,6 +130,10 @@ GET 无参数，返回设备身份与能力，是客户端连接后的第一个�
 | 公网直连 | `netp2p.*`（由 `netp2pnet_status_json()` 追加） |
 
 **注意**：这些附加段是“能放下才放”。缓冲不足时 `fp`、`sdr`、`log`、`logx`、`sdr_rep`、`netp2p` 会整段缺失，客户端必须容忍缺键，不能以键是否存在推断能力。
+
+`/api/status`、`/api/live`、`/api/activity` 及对应活动消息均保留模块原始 `rssi`。r11-151 的 `rf_rx_dbm` 是 `rssi - 142` 的补偿估算值，在发射、射频未就绪或样本无效时为 `null`。`rssi_age_ms` 是最近样本的年龄，无样本时为 `null`；超过 1500 毫秒的样本视为过期。Wi-Fi 信号仍由 `wifi.rssi` 提供。
+
+保存 `bridge_echo_p2p` 或 `bridge_echo_relay` 成功时回传 `bridge_echo_config`，其中含模式、开关、延时和载波时长。`bridge_echo.last`（在 `/api/diagnostics` 中为 `bridge_echo_last`）记录最近回波结果和实际时序。板端时间戳采用启动后的单调微秒，实际等待和载波时长采用毫秒，尚无起止沿的时长为 `null`。
 
 ### `/api/radio`
 

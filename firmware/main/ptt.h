@@ -65,6 +65,19 @@ const char *ptt_owner_name(void);
 bool ptt_source_key(ptt_owner_t owner, uint32_t token, bool on);
 bool ptt_echo_key(bool on, uint32_t max_ms);
 bool ptt_echo_keyed(void);
+
+#define PTT_ECHO_SETTLE_MS 150u
+typedef struct {
+    int64_t keyed_us;
+    int64_t deadline_us;
+    int64_t released_us;
+    int64_t settle_until_us;
+    bool preempted;
+} ptt_echo_timing_t;
+ptt_echo_timing_t ptt_echo_timing(void);
+/* Increments on a new real talk, network or SDR reservation, or local playback.
+ * Optional time and RX guard outputs are sampled in the same PTT transaction. */
+uint32_t ptt_voice_generation(int64_t *observed_us, uint8_t *guard_outputs);
 void ptt_sdr_unkey(uint32_t token);
 /* Starts the logical transmission window when the source has no RF output. */
 bool ptt_session_start(ptt_owner_t owner, uint32_t token);

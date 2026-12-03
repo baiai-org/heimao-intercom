@@ -33,7 +33,8 @@ static bool        s_rf_keying = true;   /* false: logical TX window only */
 static volatile bool s_bridge_keyed;     /* analog-bridge keying domain */
 static int64_t     s_bridge_until_us;    /* bridge watchdog deadline */
 static volatile bool s_echo_keyed;       /* analog-bridge pseudo-echo carrier */
-static int64_t     s_echo_until_us;      /* hard watchdog <= 5000 ms */
+static ptt_echo_timing_t s_echo_timing;
+static uint32_t s_voice_generation;
 
 static StaticSemaphore_t s_lock_storage;
 static SemaphoreHandle_t s_lock;
@@ -227,6 +228,42 @@ static void pad_apply(void)
     }
 }
 
+/* Publish the short echo-only RX settle before the pad returns to RX. A new
+ * real owner gets the pad immediately and uses its own RX guard on release. */
+static void echo_release_locked(bool settle)
+{
+    if (!s_echo_keyed) { return; }
+    s_echo_keyed = false;
+    s_echo_timing.deadline_us = 0;
+    s_echo_timing.released_us = now_us();
+    s_echo_timing.settle_until_us = settle ?
+        s_echo_timing.released_us + (int64_t)PTT_ECHO_SETTLE_MS * 1000 : 0;
+    s_echo_timing.preempted = !settle;
+    if (s_owner == PTT_OWNER_ECHO) { clear_owner(); }
+    pad_apply();
+}
+
+uint32_t ptt_voice_generation(int64_t *observed_us, uint8_t *guard_outputs)
+{
+    ptt_control_lock();
+    if (observed_us || guard_outputs) {
+        const int64_t observed = now_us();
+        if (observed_us) { *observed_us = observed; }
+        if (guard_outputs) { *guard_outputs = rx_guard_blocked_at(observed); }
+    }
+    const uint32_t generation = s_voice_generation;
+    ptt_control_unlock();
+    return generation;
+}
+
+ptt_echo_timing_t ptt_echo_timing(void)
+{
+    ptt_control_lock();
+    const ptt_echo_timing_t timing = s_echo_timing;
+    ptt_control_unlock();
+    return timing;
+}
+
 /* The one and only place the machine keys the radio. */
 static void key_radio(void)
 {
@@ -254,17 +291,18 @@ bool ptt_claim(ptt_owner_t owner, uint32_t token)
     bool ok = owner != PTT_OWNER_NONE && !s_dry && !s_local_audio && !s_rebooting && !s_maintenance_blocked;
     /* Any real voice TX owner immediately preempts a low-priority pseudo-echo. */
     if (ok && owner != PTT_OWNER_ECHO && s_owner == PTT_OWNER_ECHO) {
-        s_echo_keyed = false;
-        s_echo_until_us = 0;
-        clear_owner();
-        pad_apply();
+        echo_release_locked(false);
     }
     if (s_owner != PTT_OWNER_NONE) {
         ok = ok && s_owner == owner && s_owner_token == token;
     } else {
         ok = ok && !s_bridge_keyed && !s_echo_keyed &&
             (s_state == PTT_IDLE || (owner == PTT_OWNER_TALK && s_state == PTT_TAIL));
-        if (ok) { s_owner = owner; s_owner_token = token; }
+        if (ok) {
+            s_owner = owner;
+            s_owner_token = token;
+            if (owner != PTT_OWNER_ECHO) { ++s_voice_generation; }
+        }
     }
     if (ok) { activity_note(); }
     ptt_control_unlock();
@@ -275,14 +313,15 @@ bool ptt_local_audio_begin(void)
 {
     ptt_control_lock();
     if (!s_rebooting && !s_maintenance_blocked && !s_local_audio && !s_dry && s_owner == PTT_OWNER_ECHO) {
-        s_echo_keyed = false;
-        s_echo_until_us = 0;
-        clear_owner();
-        pad_apply();
+        echo_release_locked(false);
     }
     const bool ok = !s_rebooting && !s_maintenance_blocked && !s_local_audio && !s_dry && s_owner == PTT_OWNER_NONE &&
                     s_state == PTT_IDLE && !s_bridge_keyed && !s_echo_keyed;
-    if (ok) { s_local_audio = true; activity_note(); }
+    if (ok) {
+        s_local_audio = true;
+        ++s_voice_generation;
+        activity_note();
+    }
     ptt_control_unlock();
     return ok;
 }
@@ -342,17 +381,18 @@ void ptt_release(ptt_owner_t owner, uint32_t token)
     ptt_control_lock();
     if (ptt_owned(owner, token)) {
         activity_note();
-        if (owner == PTT_OWNER_TALK) {
-            ptt_request_rx();
-            s_rf_keying = true;
-        } else if (owner == PTT_OWNER_ECHO) {
-            s_echo_keyed = false;
-            s_echo_until_us = 0;
+        if (owner == PTT_OWNER_ECHO) {
+            echo_release_locked(true);
         } else {
-            s_bridge_keyed = false;
+            if (owner == PTT_OWNER_TALK) {
+                ptt_request_rx();
+                s_rf_keying = true;
+            } else {
+                s_bridge_keyed = false;
+            }
+            clear_owner();
+            pad_apply();
         }
-        clear_owner();
-        pad_apply();
     }
     ptt_control_unlock();
 }
@@ -413,18 +453,17 @@ bool ptt_echo_key(bool on, uint32_t max_ms)
             s_owner = PTT_OWNER_ECHO;
             s_owner_token = 1;
             s_echo_keyed = true;
-            s_echo_until_us = now_us() + (int64_t)max_ms * 1000;
             activity_note();
             pad_apply();
+            const int64_t keyed_us = now_us();
+            s_echo_timing = (ptt_echo_timing_t){
+                .keyed_us = keyed_us,
+                .deadline_us = keyed_us + (int64_t)max_ms * 1000,
+            };
         }
     } else {
-        if (s_echo_keyed || s_owner == PTT_OWNER_ECHO) {
-            s_echo_keyed = false;
-            s_echo_until_us = 0;
-            if (s_owner == PTT_OWNER_ECHO) { clear_owner(); }
-            activity_note();
-            pad_apply();
-        }
+        if (s_echo_keyed) { activity_note(); }
+        echo_release_locked(true);
         ok = true;
     }
     ptt_control_unlock();
@@ -484,10 +523,7 @@ static esp_err_t ptt_request_tx_locked(int max_ms)
         return ESP_ERR_INVALID_STATE;
     }
     if (s_owner == PTT_OWNER_ECHO && !s_dry && !s_local_audio) {
-        s_echo_keyed = false;
-        s_echo_until_us = 0;
-        clear_owner();
-        pad_apply();
+        echo_release_locked(false);
     }
     if (s_local_audio || s_state != PTT_IDLE || s_bridge_keyed || s_echo_keyed ||
         (s_owner != PTT_OWNER_NONE && s_owner != PTT_OWNER_TALK)) {
@@ -504,7 +540,11 @@ static esp_err_t ptt_request_tx_locked(int max_ms)
         const int ceiling = (int)tx_timeout_seconds() * 1000;
         if (max_ms > ceiling) { max_ms = ceiling; }
     }
-    if (s_owner == PTT_OWNER_NONE) { s_owner = PTT_OWNER_TALK; s_owner_token = 0; }
+    if (s_owner == PTT_OWNER_NONE) {
+        s_owner = PTT_OWNER_TALK;
+        s_owner_token = 0;
+        if (!s_dry) { ++s_voice_generation; }
+    }
     s_tx_limit_ms = max_ms;
     s_fault_reason = NULL;
     enter(PTT_PREPARE, NULL);
@@ -562,12 +602,8 @@ static void ptt_tick_locked(void)
         pad_apply();
         clear_owner();
         ESP_LOGW(TAG, "TX release deadline");
-    } else if (s_echo_keyed && t >= s_echo_until_us) {
-        s_echo_keyed = false;
-        s_echo_until_us = 0;
-        if (s_owner == PTT_OWNER_ECHO) { clear_owner(); }
-        pad_apply();
-        ESP_LOGW(TAG, "pseudo-echo watchdog -- RF released");
+    } else if (s_echo_keyed && t >= s_echo_timing.deadline_us) {
+        echo_release_locked(true);
     } else if (s_bridge_keyed && t >= s_bridge_until_us) {
         s_bridge_keyed = false;
         pad_apply();
@@ -770,8 +806,12 @@ bool ptt_maintenance_blocked(void)
 void ptt_prepare_reboot(void)
 {
     ptt_control_lock();
-    s_rebooting = true; s_bridge_keyed = false; s_echo_keyed = false; s_echo_until_us = 0;
-    s_state = PTT_IDLE; pad_apply(); clear_owner();
+    s_rebooting = true;
+    s_bridge_keyed = false;
+    s_state = PTT_IDLE;
+    echo_release_locked(false);
+    pad_apply();
+    clear_owner();
     ptt_control_unlock();
 }
 void ptt_request_rx(void) { ptt_control_lock(); ptt_request_rx_locked(); ptt_control_unlock(); }

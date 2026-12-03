@@ -9,6 +9,7 @@
 #include "ptt.h"
 #include "radio_led.h"
 #include "sa818.h"
+#include "sa818_cfg.h"
 
 static char s_boot[9];
 const char *radio_activity_boot_id(void) { return s_boot; }
@@ -16,6 +17,16 @@ const char *radio_activity_boot_id(void) { return s_boot; }
 void radio_activity_init(void)
 {
     if (!s_boot[0]) { snprintf(s_boot, sizeof(s_boot), "%08" PRIx32, esp_random()); }
+}
+
+void radio_rssi_json(char *buf, size_t n, bool tx)
+{
+    const sa818_rssi_t rssi = sa818_rssi_snapshot();
+    char dbm[12] = "null";
+    char age[12] = "null";
+    if (rssi.valid && !tx && sa818_cfg_tx_ready()) { snprintf(dbm, sizeof(dbm), "%d", rssi.dbm); }
+    if (rssi.age_ms >= 0) { snprintf(age, sizeof(age), "%d", rssi.age_ms); }
+    snprintf(buf, n, "\"rssi\":%d,\"rf_rx_dbm\":%s,\"rssi_age_ms\":%s", rssi.raw, dbm, age);
 }
 
 uint32_t radio_activity_json(char *buf, size_t n)
@@ -34,12 +45,12 @@ uint32_t radio_activity_json(char *buf, size_t n)
     /* RF can be keyed by a bridge, and logical network TX can have RF off. */
     const bool tx = rf_tx || net_tx || ptt_get_state() == PTT_TX;
     const bool rx = rf_rx || net_rx;
-    const sa818_state_t *st = sa818_state();
-    const int rssi = st ? st->rssi : -1;
+    char rssi[RADIO_RSSI_JSON_SIZE];
+    radio_rssi_json(rssi, sizeof(rssi), tx);
     snprintf(buf, n,
         "{\"type\":\"activity\",\"device_id\":\"%s\",\"boot_id\":\"%s\","
         "\"sample_us\":%" PRId64 ",\"rf_rx\":%s,\"rf_tx\":%s,\"net_rx\":%s,\"net_tx\":%s,"
-        "\"tx_active\":%s,\"rx_active\":%s,\"ic_mode\":%d,\"net_ready\":%s,\"rssi\":%d}",
+        "\"tx_active\":%s,\"rx_active\":%s,\"ic_mode\":%d,\"net_ready\":%s,%s}",
         device_identity_id(), s_boot, sample_us,
         rf_rx ? "true" : "false", rf_tx ? "true" : "false",
         net_rx ? "true" : "false", net_tx ? "true" : "false",

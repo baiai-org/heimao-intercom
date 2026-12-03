@@ -73,6 +73,10 @@ static atomic_uint s_denoise_config;
 static portMUX_TYPE s_denoise_mux = portMUX_INITIALIZER_UNLOCKED;
 static bridge_denoise_config_t s_denoise_selection;
 static uint32_t s_rx_generation = 1;
+static int64_t s_rx_start_us;
+static int64_t s_rx_cos_off_us;
+static uint32_t s_rx_cos_voice_generation;
+static uint8_t s_rx_cos_guard_outputs;
 static uint8_t s_rx_mode;
 static uint8_t s_rx_denoise_mode;
 static uint16_t s_rx_room;
@@ -107,7 +111,8 @@ static void bridge_rx_end_locked(const char *reason)
     }
     s_rx.end_ms = esp_timer_get_time() / 1000;
     if (reason) { s_rx.end_reason = reason; }
-    const uint32_t rx_ms = s_rx.end_ms >= s_rx.start_ms ? (uint32_t)(s_rx.end_ms - s_rx.start_ms) : 0;
+    const int64_t cos_off_us = s_rx_cos_off_us;
+    const uint32_t rx_ms = cos_off_us > s_rx_start_us ? (uint32_t)((cos_off_us - s_rx_start_us) / 1000) : 0;
     const uint8_t ended_mode = s_rx_mode;
     const char *ended_reason = s_rx.end_reason;
     const bool with_tail = s_rx_tail_pos != 0;
@@ -124,8 +129,9 @@ static void bridge_rx_end_locked(const char *reason)
     if (++s_rx_generation == 0) { s_rx_generation = 1; }
     ++s_rx.ends;
     ptt_trace_note(PTT_TRACE_RFNET_OFF, netcom_mode(), s_rx.ends, with_tail ? 1 : 0);
+    bridge_echo_on_rx_end(ended_mode, rx_ms, ended_reason, cos_off_us,
+                          s_rx_cos_voice_generation, s_rx_cos_guard_outputs);
     ESP_LOGI(TAG, "RF->NET PTT end: %s", s_rx.end_reason);
-    bridge_echo_on_rx_end(ended_mode, rx_ms, ended_reason);
 }
 
 void bridge_rx_end(void)
@@ -536,8 +542,11 @@ static esp_err_t persist_values(bool en, int chan)
 void bridge_apply(void)
 {
     const bool want = want_active();
-    rx_guard_context(netcom_mode(), want);
-    bridge_echo_context(netcom_mode(), want);
+    const uint8_t mode = netcom_mode();
+    ptt_control_lock();
+    rx_guard_context(mode, want);
+    bridge_echo_context(mode, want);
+    ptt_control_unlock();
     if (want && !s_active) {
         /* Keep the operator's current radio profile. */
         /* Start unkeyed; the playback task keys up with the room audio. */
@@ -691,7 +700,8 @@ static void bridge_rx_begin_tail_locked(int64_t now, bool limit)
     else { bridge_rx_tail_step_locked(now); }
 }
 
-void bridge_rx_tap(const int16_t *pcm, size_t n, bool squelch_open, bool enabled)
+void bridge_rx_tap(const int16_t *pcm, size_t n, bool squelch_open, bool enabled,
+                   int64_t cos_off_us, uint32_t cos_voice_generation, uint8_t cos_guard_outputs)
 {
     if (squelch_open && enabled && bridge_echo_waiting()) {
         bridge_echo_cancel();
@@ -729,6 +739,13 @@ void bridge_rx_tap(const int16_t *pcm, size_t n, bool squelch_open, bool enabled
         ESP_LOGW(TAG, "RF->NET speech limit");
     }
     if (!allowed || !squelch_open || limit) {
+        if (s_rx.open && allowed && !squelch_open && !limit) {
+            /* Carry the monitor's confirmed edge through denoise and tail
+             * draining. Missing COS (e.g. a stopped capture) cannot arm echo. */
+            s_rx_cos_off_us = cos_off_us;
+            s_rx_cos_voice_generation = cos_voice_generation;
+            s_rx_cos_guard_outputs = cos_guard_outputs;
+        }
         const bool drain = allowed && s_rx_denoise_mode;
         if (!s_rx.open || !drain) {
             if (s_rx.open && allowed) { bridge_rx_begin_tail_locked(now, limit); }
@@ -774,6 +791,10 @@ void bridge_rx_tap(const int16_t *pcm, size_t n, bool squelch_open, bool enabled
         s_rx.captured_samples = s_rx.submitted_samples = s_rx.rejected_samples = 0;
         s_rx_window = tx_timeout_window(now, tx_timeout_seconds());
         s_rx.start_ms = now / 1000;
+        s_rx_start_us = now;
+        s_rx_cos_off_us = 0;
+        s_rx_cos_voice_generation = 0;
+        s_rx_cos_guard_outputs = 0;
         ++s_rx.starts;
         ptt_trace_note(PTT_TRACE_RFNET_ON, netcom_mode(), s_rx.starts, 0);
         ESP_LOGI(TAG, "RF->NET PTT start");

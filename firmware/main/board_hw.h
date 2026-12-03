@@ -106,6 +106,8 @@ int  board_sa818_pd_level(void);
 /* PTT: assert(true) == TRANSMIT == pin LOW.  Never call this casually. */
 void board_ptt_assert(bool tx);
 bool board_ptt_is_asserted(void);
+/* Count actual PTT edges and optionally read the level in the same snapshot. */
+uint32_t board_ptt_revision(bool *keyed);
 
 /* --------------------------------------------------------- pin diagnostics */
 /* Actual pad levels of the safety-critical outputs (meaningful now that the

@@ -30,7 +30,7 @@ function createFakeDom() {
       },
       querySelectorAll() { return Object.values(elements); },
       set innerHTML(_html) {
-        for (const key of ['state','form','enabled','delay','unit','delayPreset','dur','durUnit','durPreset','conflict','save','reset','message']) {
+        for (const key of ['state','form','enabled','delay','unit','delayPreset','dur','durUnit','durPreset','conflict','last','save','reset','message']) {
           elements[key] = makeEl('input');
           elements[key].dataset.be = key;
         }
@@ -43,7 +43,8 @@ function createFakeDom() {
   return { root, elements, listeners };
 }
 
-const sandbox = { window: {} };
+let now = 100;
+const sandbox = { window: {}, performance: {now: () => now} };
 vm.runInNewContext(src, sandbox);
 const api = sandbox.window.ORLBridgeEcho;
 assert.ok(api, 'ORLBridgeEcho exported');
@@ -70,11 +71,14 @@ assert.throws(() => api.encode(true, 200, 5001));
 (async () => {
   for (const mode of [1, 2]) {
     const sent = [];
-    const { root, elements } = createFakeDom();
+    const { root, elements, listeners } = createFakeDom();
+    const modeKey = mode === 1 ? 'p2p' : 'relay';
+    let legacy = false, readback = null;
     const view = api.mount(root, mode, async (k, v) => {
       sent.push({ k, v });
-      return { ok: true };
-    });
+      const [en, delay_ms, dur_ms] = v.split(',').map(Number);
+      return legacy ? {ok: true} : {ok: true, bridge_echo_config: {mode, en, delay_ms, dur_ms}};
+    }, async () => readback);
 
     // Old firmware without bridge_echo
     view.sync({ intercom: { mode }, bridge: { active: 1 } });
@@ -104,13 +108,42 @@ assert.throws(() => api.encode(true, 200, 5001));
     elements.unit.value = 's';
     elements.unit.onchange();
     assert.strictEqual(elements.delay.value, mode === 1 ? '0.250' : '0.350');
+    elements.delayPreset.value = '500';
+    elements.delayPreset.onchange();
+    elements.delay.value = '0.333';
+    for (const listen of listeners.input) listen({target: elements.delay});
+    assert.strictEqual(elements.delayPreset.value, '');
+    elements.delayPreset.value = '500';
+    elements.delayPreset.onchange();
+    assert.strictEqual(elements.delay.value, '0.500');
     elements.delay.value = '1.5';
     elements.dur.value = '5';
+    now += 20;
     await elements.save.onclick();
     assert.strictEqual(sent.length, 1);
     assert.strictEqual(sent[0].k, mode === 1 ? 'bridge_echo_p2p' : 'bridge_echo_relay');
     assert.strictEqual(sent[0].v, '1,1500,5000');
     assert.ok(elements.message.textContent.includes('已保存'));
+
+    const late = {intercom: {mode}, bridge: {active: 1}, bridge_echo: {
+      version: 1, state: 'idle', [modeKey]: {en: 1, delay_ms: 200, dur_ms: 300}
+    }};
+    view.sync(late, now - 5);
+    assert.strictEqual(elements.delay.value, '1.500', 'in-flight old status cannot overwrite saved values');
+    const guard = {intercom: {mode}, bridge: {active: 1}, rx_guard: {blocked: 4, [modeKey]: {en: 1}},
+      bridge_echo: {version: 1, state: 'idle', [modeKey]: {en: 1, delay_ms: 1500, dur_ms: 5000},
+        last: {mode, reason: 'rx_guard'}}};
+    view.sync(guard, ++now);
+    assert.match(elements.state.textContent, /接收保护中/);
+    assert.match(elements.last.textContent, /接收抑制跳过/);
+
+    legacy = true;
+    readback = late;
+    await elements.save.onclick();
+    assert.match(elements.message.textContent, /待确认/);
+    readback = guard;
+    await elements.save.onclick();
+    assert.match(elements.message.textContent, /已保存/);
 
     // Conflict warning hides when rx_guard is disabled
     view.sync({

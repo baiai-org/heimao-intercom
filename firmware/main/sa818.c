@@ -5,12 +5,14 @@
 #include "sa818_freq.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "driver/uart.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -24,6 +26,27 @@ static const char *TAG = "sa818";
 #define REPLY_MAX       256
 
 static sa818_state_t s_st = { .rssi = -1 };
+/* Keep aligned with the freshness limit used by clients. */
+enum { RSSI_MAX_AGE_MS = 1500, RSSI_RX_DBM_OFFSET = -142 };
+static portMUX_TYPE s_rssi_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_rssi_generation;
+static struct {
+    int raw;
+    int64_t sample_us;
+    int64_t last_query_us;
+    uint32_t ptt_revision;
+    bool valid;
+} s_rssi = { .raw = -1 };
+
+static void rssi_invalidate(void)
+{
+    portENTER_CRITICAL(&s_rssi_mux);
+    ++s_rssi_generation;
+    s_rssi.valid = false;
+    s_rssi.sample_us = 0;
+    s_rssi.last_query_us = 0;
+    portEXIT_CRITICAL(&s_rssi_mux);
+}
 static bool s_driver_installed;
 /* Serialises whole command/reply exchanges -- see the note in sa818_cmd(). */
 static SemaphoreHandle_t s_uart_mutex;
@@ -245,8 +268,11 @@ static bool probe_wiring(bool swapped, int retries)
 
 esp_err_t sa818_bringup(sa818_state_t *st)
 {
+    rssi_invalidate();
+    portENTER_CRITICAL(&s_rssi_mux);
     memset(&s_st, 0, sizeof(s_st));
-    s_st.rssi = -1;
+    s_st.rssi = s_rssi.raw = -1;
+    portEXIT_CRITICAL(&s_rssi_mux);
 
     /* Ensure the module is powered and has settled after PD went high
      * (after a 1 s deep-sleep power-down, SA818S can need >800 ms to wake). */
@@ -296,7 +322,10 @@ esp_err_t sa818_set_group(const sa818_profile_t *p, char *reply, size_t reply_le
              p->tx_ctcss[0] ? p->tx_ctcss : "0000",
              p->squelch,
              p->rx_ctcss[0] ? p->rx_ctcss : "0000");
-    return sa818_cmd(cmd, reply, reply_len, 600);
+    rssi_invalidate();
+    const esp_err_t err = sa818_cmd(cmd, reply, reply_len, 600);
+    rssi_invalidate();
+    return err;
 }
 
 esp_err_t sa818_set_volume(int vol, char *reply, size_t reply_len)
@@ -324,41 +353,82 @@ esp_err_t sa818_set_filter(int pre_deemph, int highpass, int lowpass,
     return sa818_cmd(cmd, reply, reply_len, 500);
 }
 
+static int parse_rssi_reply(const char *reply)
+{
+    const char *p = reply;
+    while (isspace((unsigned char)*p)) { ++p; }
+    if (*p == '+') { ++p; }
+    if (strncmp(p, "RSSI", 4) == 0 && (p[4] == ':' || p[4] == '=')) {
+        p += 5;
+        while (isspace((unsigned char)*p)) { ++p; }
+    }
+    if (!isdigit((unsigned char)*p)) { return -1; }
+    int raw = 0;
+    do {
+        raw = raw * 10 + (*p++ - '0');
+        if (raw > 255) { return -1; }
+    } while (isdigit((unsigned char)*p));
+    while (isspace((unsigned char)*p)) { ++p; }
+    return *p ? -1 : raw;
+}
+
 esp_err_t sa818_read_rssi(int *rssi_out)
 {
+    portENTER_CRITICAL(&s_rssi_mux);
+    const uint32_t generation = s_rssi_generation;
+    portEXIT_CRITICAL(&s_rssi_mux);
+    bool start_keyed, end_keyed;
+    const uint32_t revision = board_ptt_revision(&start_keyed);
+    /* Use the start of the UART transaction as a conservative sample time. */
+    const int64_t sample_us = esp_timer_get_time();
     char reply[REPLY_MAX];
-    esp_err_t err = sa818_cmd("RSSI?", reply, sizeof(reply), 400);
-    if (err != ESP_OK) {
-        return err;
+    const esp_err_t err = sa818_cmd("RSSI?", reply, sizeof(reply), 400);
+    const int raw = err == ESP_OK ? parse_rssi_reply(reply) : -1;
+    const uint32_t end_revision = board_ptt_revision(&end_keyed);
+
+    portENTER_CRITICAL(&s_rssi_mux);
+    if (generation == s_rssi_generation && sample_us >= s_rssi.last_query_us) {
+        s_rssi.last_query_us = sample_us;
+        if (raw >= 0) {
+            s_st.rssi = s_rssi.raw = raw;
+            s_rssi.sample_us = sample_us;
+            s_rssi.ptt_revision = revision;
+        }
+        s_rssi.valid = raw >= 0 && !start_keyed && !end_keyed && revision == end_revision;
     }
-    /*
-     * The reply framing varies between module firmware revisions: it may be a
-     * bare number or something like "+RSSI=123".  Take the first integer found
-     * anywhere rather than insisting on a bare number, otherwise a perfectly
-     * good signal reads as an error and gets mistaken for "no reception".
-     */
-    const char *p = reply;
-    while (*p && !isdigit((unsigned char)*p)) {
-        ++p;
-    }
-    if (*p == '\0') {
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    const int v = atoi(p);
-    if (v < 0 || v > 255) {
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    s_st.rssi = v;
-    if (rssi_out) {
-        *rssi_out = v;
-    }
+    portEXIT_CRITICAL(&s_rssi_mux);
+
+    if (raw < 0) { return err != ESP_OK ? err : ESP_ERR_INVALID_RESPONSE; }
+    if (rssi_out) { *rssi_out = raw; }
     return ESP_OK;
+}
+
+sa818_rssi_t sa818_rssi_snapshot(void)
+{
+    sa818_rssi_t result = { .age_ms = -1 };
+    bool keyed;
+    const uint32_t revision = board_ptt_revision(&keyed);
+    portENTER_CRITICAL(&s_rssi_mux);
+    const int64_t sample_us = s_rssi.sample_us;
+    result.raw = s_rssi.raw;
+    result.valid = s_rssi.valid && s_rssi.ptt_revision == revision;
+    portEXIT_CRITICAL(&s_rssi_mux);
+    const int64_t now_us = esp_timer_get_time();
+    if (sample_us > 0 && now_us >= sample_us) {
+        const int64_t age_ms = (now_us - sample_us) / 1000;
+        result.age_ms = age_ms > INT_MAX ? INT_MAX : (int)age_ms;
+    }
+    result.valid = result.valid && !keyed && result.age_ms >= 0 &&
+                   result.age_ms <= RSSI_MAX_AGE_MS && board_ptt_revision(NULL) == revision;
+    result.dbm = result.raw + RSSI_RX_DBM_OFFSET;
+    return result;
 }
 
 const sa818_state_t *sa818_state(void) { return &s_st; }
 
 void sa818_shutdown(void)
 {
+    rssi_invalidate();
     const bool locked = s_uart_mutex &&
         xSemaphoreTake(s_uart_mutex, pdMS_TO_TICKS(500)) == pdTRUE;
     if (s_driver_installed) {

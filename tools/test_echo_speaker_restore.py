@@ -40,6 +40,8 @@ def monitor_fixture():
 int64_t clock_us;
 bool rf_pin;
 void board_ptt_assert(bool on) { rf_pin = on; }
+bool voice_rf_carrier_present(void) { return false; }
+bool voice_network_busy(void) { return false; }
 unsigned tx_timeout_seconds(void) { return 180; }
 int xSemaphoreTakeRecursive(SemaphoreHandle_t p, int t) { (void)p; (void)t; return 1; }
 int xSemaphoreGiveRecursive(SemaphoreHandle_t p) { (void)p; return 1; }
@@ -86,6 +88,9 @@ static int monitor_block(bool cos_open, bool previewing) {
     raw_cos = cos_open;
     const int m = BLOCK_FRAMES;
     const int64_t block_start = clock_us;
+    int64_t cos_off_us = 0;
+    uint32_t cos_voice_generation = 0;
+    uint8_t cos_guard_outputs = 0;
     const bool sdr_tailing = false;
     int16_t out[BLOCK_FRAMES];
     for (int i = 0; i < m; ++i) { out[i] = previewing ? 900 : cos_open ? 1200 : 0; }
@@ -113,7 +118,7 @@ int main(int argc, char **argv) {
     rx_guard_context(1, true);
     bridge_echo_context(1, true);
     assert(bridge_echo_configure(1, "1,10,160") == ESP_OK);
-    bridge_echo_on_rx_end(1, 300, "cos");
+    bridge_echo_on_rx_end(1, 300, "cos", clock_us, ptt_voice_generation(NULL, NULL), 0);
     assert(bridge_echo_waiting());
     for (int t = -170; t <= 832; ++t) {
         clock_us = 1000000 + 1000 * (t + 170);
@@ -164,7 +169,7 @@ def main():
     sources = ("ptt.c", "bridge_echo.c", "rx_guard.c")
     headers = ("ptt.h", "bridge_echo.h", "rx_guard.h", "tx_timeout.h")
     stubs = ("esp_err.h", "esp_timer.h", "esp_log.h", "board_hw.h", "sa818_cfg.h",
-             "nvs.h", "freertos/FreeRTOS.h", "freertos/semphr.h", "freertos/task.h")
+             "nvs.h", "voice.h", "freertos/FreeRTOS.h", "freertos/semphr.h", "freertos/task.h")
     with tempfile.TemporaryDirectory(prefix="echo-speaker-") as temporary:
         scratch = Path(temporary)
         (scratch / "freertos").mkdir()

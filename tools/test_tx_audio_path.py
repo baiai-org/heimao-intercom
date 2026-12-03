@@ -209,6 +209,9 @@ BRIDGE = r'''
 static bridge_rx_stats_t s_rx;
 static bool s_active = true;
 static uint32_t s_rx_generation, s_denoise_config;
+static int64_t s_rx_start_us, s_rx_cos_off_us;
+static uint32_t s_rx_cos_voice_generation;
+static uint8_t s_rx_cos_guard_outputs;
 static uint8_t s_rx_mode, s_rx_denoise_mode;
 static uint16_t s_rx_room;
 static int s_rx_chan, s_chan = 1, s_rx_tail_id;
@@ -297,10 +300,10 @@ static void start_bridge(rf_denoise_level_t level, bool worker_runs) {
     rf_denoise_test_autorun = worker_runs;
     tone_samples = (TX_DEPTH - NET_TX_PCM_CLOSE_SLOTS) * AUDIO_PKT_SAMPLES;
     for (size_t i = 0; i < 2560; i += 256) {
-        bridge_rx_tap(speech + i, 256, true, true);
+        bridge_rx_tap(speech + i, 256, true, true, 0, 0, 0);
         clock_us += 16000;
     }
-    bridge_rx_tap(speech, 256, false, true);
+    bridge_rx_tap(speech, 256, false, true, 0, 0, 0);
     assert(s_rx.captured_samples == 2560 && s_rx.submitted_samples == 2560 && !s_rx.rejected_samples);
     assert(backing.count == 8 && s_rx_tail_pos == 0);
     worker();
@@ -320,7 +323,7 @@ static void bridge_levels(void) {
             for (int ticks = 0; s_rx.open && ticks < 400; ++ticks) {
                 clock_us += 16000;
                 const size_t before = s_rx_tail_pos;
-                bridge_rx_tap(speech, 256, false, true);
+                bridge_rx_tap(speech, 256, false, true, 0, 0, 0);
                 assert(!s_rx.open || s_rx_tail_pos - before <= AUDIO_PKT_SAMPLES);
                 worker();
             }
@@ -340,12 +343,12 @@ static void next_over_during_tail(void) {
     start_bridge(RF_DENOISE_LEVEL_OFF, true);
     for (int i = 0; i < 40; ++i) {
         clock_us += 16000;
-        bridge_rx_tap(speech, 256, false, true);
+        bridge_rx_tap(speech, 256, false, true, 0, 0, 0);
     }
     assert(s_rx.open && backing.count == NET_TX_TAIL_BACKLOG_FRAMES);
-    bridge_rx_tap(speech, 256, true, true);
+    bridge_rx_tap(speech, 256, true, true, 0, 0, 0);
     tone_samples = 0;
-    bridge_rx_tap(speech, 256, false, true);
+    bridge_rx_tap(speech, 256, false, true, 0, 0, 0);
     worker();
     const size_t first_end = 8 + NET_TX_TAIL_BACKLOG_FRAMES;
     assert(wire_count == first_end + 3 && !wire[first_end].ptt && sent_ends == 2);

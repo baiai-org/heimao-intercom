@@ -62,7 +62,8 @@ bool bridge_keyed(void);                /* RF pad currently keyed by the bridge 
  * `squelch_open` becomes the ptt flag on the wire; `enabled` is false while
  * a tail preview is consuming the blocks (a local test, not the channel).
  */
-void bridge_rx_tap(const int16_t *pcm, size_t n, bool squelch_open, bool enabled);
+void bridge_rx_tap(const int16_t *pcm, size_t n, bool squelch_open, bool enabled,
+                   int64_t cos_off_us, uint32_t cos_voice_generation, uint8_t cos_guard_outputs);
 
 /* End the RF -> network stream before monitor capture stops. Idempotent. */
 void bridge_rx_end(void);

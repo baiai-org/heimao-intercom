@@ -45,6 +45,7 @@ static bool s_amp_want;      /* last state the audio paths asked for */
 static portMUX_TYPE s_amp_mux = portMUX_INITIALIZER_UNLOCKED;
 static board_amp_diag_t s_amp_diag;
 static bool s_ptt_tx;
+static uint32_t s_ptt_revision;
 static bool s_hl_high;
 static bool s_hl_requested;
 static bool s_hl_configured;
@@ -370,16 +371,25 @@ void board_ptt_assert(bool tx)
     /* Last guard also covers direct console callers and bridge keying. */
     tx = tx && sa818_cfg_tx_ready();
     gpio_set_level(PIN_SA818_PTT, tx ? 0 : 1);
+    if (tx != s_ptt_tx) { ++s_ptt_revision; }
     s_ptt_tx = tx;
     hl_apply_locked();
     portEXIT_CRITICAL(&s_rf_pad_mux);
 }
 
-bool board_ptt_is_asserted(void)
+uint32_t board_ptt_revision(bool *keyed)
 {
     portENTER_CRITICAL(&s_rf_pad_mux);
-    const bool keyed = s_ptt_tx;
+    const uint32_t revision = s_ptt_revision;
+    if (keyed) { *keyed = s_ptt_tx; }
     portEXIT_CRITICAL(&s_rf_pad_mux);
+    return revision;
+}
+
+bool board_ptt_is_asserted(void)
+{
+    bool keyed;
+    board_ptt_revision(&keyed);
     return keyed;
 }
 

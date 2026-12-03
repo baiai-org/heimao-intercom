@@ -14,8 +14,15 @@ ECHO_DISABLED = r'''
 #include "bridge_echo.h"
 void bridge_echo_init(void) {}
 void bridge_echo_context(uint8_t mode, bool active) { (void)mode; (void)active; }
-void bridge_echo_on_rx_end(uint8_t mode, uint32_t ms, const char *reason) {
-    (void)mode; (void)ms; (void)reason;
+int64_t observed_cos_off_us;
+uint32_t observed_cos_rx_ms;
+uint8_t observed_cos_guard_outputs;
+void bridge_echo_on_rx_end(uint8_t mode, uint32_t ms, const char *reason,
+                           int64_t cos_off_us, uint32_t voice_generation, uint8_t cos_guard_outputs) {
+    (void)mode; (void)reason; (void)voice_generation;
+    observed_cos_off_us = cos_off_us;
+    observed_cos_rx_ms = ms;
+    observed_cos_guard_outputs = cos_guard_outputs;
 }
 void bridge_echo_cancel(void) {}
 bool bridge_echo_waiting(void) { return false; }
@@ -64,6 +71,8 @@ int xSemaphoreTakeRecursive(SemaphoreHandle_t p,int t);
 int xSemaphoreGiveRecursive(SemaphoreHandle_t p);
 static inline void vTaskDelay(int ms){clock_us+=(int64_t)ms*1000;}
 void board_ptt_assert(bool on);
+bool voice_rf_carrier_present(void);
+bool voice_network_busy(void);
 static inline int gpio_get_level(int pin){(void)pin;return !rf_pin;}
 static inline bool sa818_cfg_tx_ready(void){return true;}
 static inline esp_err_t nvs_open(const char *ns,int mode,nvs_handle_t *h){(void)ns;(void)mode;*h=1;return ESP_OK;}
@@ -111,6 +120,13 @@ esp_err_t nvs_set_blob(nvs_handle_t h,const char *key,const void *data,size_t n)
     return ESP_FAIL;
 }
 static void advance_ms(int ms) { clock_us += (int64_t)ms * 1000; }
+static bool carrier_present, network_busy;
+bool voice_rf_carrier_present(void) { return carrier_present; }
+bool voice_network_busy(void) { return network_busy; }
+
+static void end_rx(uint8_t mode, uint32_t ms, const char *reason) {
+    bridge_echo_on_rx_end(mode, ms, reason, clock_us, ptt_voice_generation(NULL, NULL), 0);
+}
 
 /* A second thread attempts cancellation just before the echo requests the
  * pad. Resume the tick only once cancellation has finished or actually
@@ -158,7 +174,7 @@ static void stop_bridge(void) { bridge_echo_context(1, false); }
 static void check_cancel(void (*cancel)(void)) {
     bridge_echo_context(1, true);
     assert(bridge_echo_configure(1, "1,10,300") == ESP_OK);
-    bridge_echo_on_rx_end(1, 400, "cos");
+    end_rx(1, 400, "cos");
     assert(bridge_echo_waiting());
     advance_ms(10);
     cancel_action = cancel;
@@ -178,7 +194,7 @@ static void check_cancel(void (*cancel)(void)) {
     /* Cancellation wins outright before a later overdue tick. */
     bridge_echo_context(1, true);
     assert(bridge_echo_configure(1, "1,10,300") == ESP_OK);
-    bridge_echo_on_rx_end(1, 400, "cos");
+    end_rx(1, 400, "cos");
     assert(bridge_echo_waiting());
     cancel();
     atomic_store(&cancel_returned, true);
@@ -216,13 +232,13 @@ int main(void) {
     assert(bridge_echo_configure(1, "1,200,300") == ESP_OK);
 
     /* Short glitch (<80ms) or non-cos reason must NOT arm echo */
-    bridge_echo_on_rx_end(1, 50, "cos");
+    end_rx(1, 50, "cos");
     assert(!bridge_echo_waiting());
-    bridge_echo_on_rx_end(1, 500, "rx_guard");
+    end_rx(1, 500, "rx_guard");
     assert(!bridge_echo_waiting());
 
     /* Genuine RF->NET speech ends on cos -> wait 200ms -> key 300ms -> settle 150ms */
-    bridge_echo_on_rx_end(1, 400, "cos");
+    end_rx(1, 400, "cos");
     assert(bridge_echo_waiting() && !rf_pin);
     save_error = ESP_FAIL;
     assert(bridge_echo_configure(1, "0,200,300") == ESP_FAIL);
@@ -239,7 +255,7 @@ int main(void) {
     /* CRITICAL: pseudo-echo release must NOT trigger user rx_guard! */
     assert(rx_guard_blocked() == 0);
     /* During 150ms settle, another cos end cannot re-arm echo (anti-loop) */
-    bridge_echo_on_rx_end(1, 400, "cos");
+    end_rx(1, 400, "cos");
     assert(!bridge_echo_waiting() && bridge_echo_settling());
     advance_ms(150); bridge_echo_tick();
     assert(!bridge_echo_settling());
@@ -250,13 +266,13 @@ int main(void) {
     advance_ms(100);
     ptt_bridge_key(false);
     assert(!rf_pin && rx_guard_blocked() == 7);
-    bridge_echo_on_rx_end(1, 400, "cos");
+    end_rx(1, 400, "cos");
     assert(!bridge_echo_waiting());
     advance_ms(2000);
     assert(rx_guard_blocked() == 0);
 
     /* Preemption: NETWORK claims PTT while echo is keyed -> echo yields immediately */
-    bridge_echo_on_rx_end(1, 400, "cos");
+    end_rx(1, 400, "cos");
     advance_ms(200); bridge_echo_tick();
     assert(bridge_echo_keyed() && rf_pin && ptt_owner() == PTT_OWNER_ECHO);
     assert(ptt_source_key(PTT_OWNER_NETWORK, 1, true));
@@ -269,7 +285,7 @@ int main(void) {
 
     /* Hard watchdog test at max 5000ms */
     assert(bridge_echo_configure(1, "1,10,5000") == ESP_OK);
-    bridge_echo_on_rx_end(1, 400, "cos");
+    end_rx(1, 400, "cos");
     advance_ms(10); bridge_echo_tick();
     assert(rf_pin && ptt_echo_keyed());
     advance_ms(5000); ptt_tick();
@@ -277,11 +293,101 @@ int main(void) {
     bridge_echo_tick();
     advance_ms(150); bridge_echo_tick();
 
+    /* Tail time counts toward the delay. Edits do not change an armed shot. */
+    rx_guard_context(2, true);
+    bridge_echo_context(2, true);
+    assert(bridge_echo_configure(2, "1,1200,1500") == ESP_OK);
+    int64_t cos_off = clock_us - 400000;
+    bridge_echo_on_rx_end(2, 400, "cos", cos_off, ptt_voice_generation(NULL, NULL), 0);
+    assert(bridge_echo_deadline_us() == cos_off + 1200000);
+    bridge_echo_config_t committed;
+    assert(bridge_echo_configure_readback(2, "1,100,300", &committed) == ESP_OK);
+    assert(committed.enabled && committed.delay_ms == 100 && committed.duration_ms == 300);
+    advance_ms(799); bridge_echo_tick(); assert(!rf_pin);
+    advance_ms(1); bridge_echo_tick(); assert(rf_pin);
+    advance_ms(1499); ptt_tick(); assert(rf_pin);
+    advance_ms(1); ptt_tick();
+    assert(!rf_pin && bridge_echo_settling()); /* Before bridge_echo_tick catches up. */
+    bridge_echo_tick();
+    bridge_echo_status(&st);
+    assert(st.last.cos_off_us == cos_off && st.last.rfnet_end_us == cos_off + 400000);
+    assert(st.last.target_us == cos_off + 1200000 && st.last.rf_on_us == st.last.target_us);
+    assert(st.last.rf_off_us == st.last.rf_on_us + 1500000 && st.last.reason == BRIDGE_ECHO_EVENT_COMPLETED);
+    advance_ms(150); bridge_echo_tick();
+
+    /* Tail longer than the delay starts at completion, without extra delay. */
+    cos_off = clock_us - 250000;
+    bridge_echo_on_rx_end(2, 400, "cos", cos_off, ptt_voice_generation(NULL, NULL), 0);
+    assert(bridge_echo_deadline_us() == clock_us);
+    bridge_echo_tick(); assert(rf_pin);
+    advance_ms(300); ptt_tick(); bridge_echo_tick();
+    advance_ms(150); bridge_echo_tick();
+
+    /* Whole real transmission inside WAITING invalidates this shot, even if
+     * its source is filtered or the guard is disabled. */
+    assert(rx_guard_configure(2, "1,2000,4,7") == ESP_OK);
+    assert(bridge_echo_configure(2, "1,1000,300") == ESP_OK);
+    end_rx(2, 400, "cos");
+    advance_ms(100); assert(ptt_source_key(PTT_OWNER_NETWORK, 1, true));
+    advance_ms(100); ptt_bridge_key(false); assert(!rf_pin && !rx_guard_blocked());
+    advance_ms(800); bridge_echo_tick();
+    bridge_echo_status(&st);
+    assert(!rf_pin && st.last.reason == BRIDGE_ECHO_EVENT_VOICE_BUSY);
+
+    /* A real over inside COS-to-tail-drain also invalidates the shot. */
+    cos_off = clock_us;
+    const uint32_t old_generation = ptt_voice_generation(NULL, NULL);
+    assert(ptt_claim(PTT_OWNER_SDR, 19));
+    ptt_release(PTT_OWNER_SDR, 19);
+    advance_ms(200);
+    bridge_echo_on_rx_end(2, 400, "cos", cos_off, old_generation, 0);
+    bridge_echo_status(&st);
+    assert(!bridge_echo_waiting() && st.last.reason == BRIDGE_ECHO_EVENT_VOICE_BUSY);
+
+    /* Any active output mask prevents the echo from clearing the guard. */
+    const char *guards[] = {"1,200,1,1", "1,200,1,2", "1,200,1,4"};
+    for (unsigned i = 0; i < sizeof(guards) / sizeof(guards[0]); ++i) {
+        assert(rx_guard_configure(2, guards[i]) == ESP_OK);
+        assert(ptt_source_key(PTT_OWNER_NETWORK, 1, true));
+        ptt_bridge_key(false);
+        end_rx(2, 400, "cos");
+        bridge_echo_status(&st);
+        assert(st.last.reason == BRIDGE_ECHO_EVENT_RX_GUARD && !bridge_echo_waiting());
+        assert(rx_guard_blocked() == (1u << i) && !rf_pin);
+        advance_ms(200);
+        bridge_echo_tick(); assert(!rf_pin);
+    }
+
+    /* RF->NET itself is allowed with only the speaker or app guarded.
+     * The guard at COS must still suppress the return after a long network tail. */
+    for (unsigned i = 1; i < sizeof(guards) / sizeof(guards[0]); ++i) {
+        assert(rx_guard_configure(2, guards[i]) == ESP_OK);
+        assert(ptt_source_key(PTT_OWNER_NETWORK, 1, true));
+        ptt_bridge_key(false);
+        uint8_t guard_outputs = 0;
+        const uint32_t generation = ptt_voice_generation(&cos_off, &guard_outputs);
+        assert(guard_outputs == (1u << i));
+        advance_ms(250);
+        assert(rx_guard_blocked() == 0);
+        bridge_echo_on_rx_end(2, 400, "cos", cos_off, generation, guard_outputs);
+        bridge_echo_status(&st);
+        assert(!bridge_echo_waiting() && st.last.reason == BRIDGE_ECHO_EVENT_RX_GUARD);
+        advance_ms(1000); bridge_echo_tick(); assert(!rf_pin);
+    }
+
+    end_rx(2, 400, "cos");
+    carrier_present = true;
+    advance_ms(1000); bridge_echo_tick();
+    carrier_present = false;
+    bridge_echo_status(&st);
+    assert(!rf_pin && st.last.reason == BRIDGE_ECHO_EVENT_RF_CARRIER);
+
+    rx_guard_context(1, true);
     check_cancel(bridge_echo_cancel);
     check_cancel(disable_echo);
     check_cancel(stop_bridge);
     bridge_echo_context(1, true);
-    bridge_echo_on_rx_end(1, 400, "cos");
+    end_rx(1, 400, "cos");
     advance_ms(10); bridge_echo_tick();
     assert(ptt_echo_keyed() && ptt_source_key(PTT_OWNER_NETWORK, 1, true));
     bridge_echo_cancel();
@@ -301,7 +407,7 @@ def main():
         for name in ("bridge_echo.c", "bridge_echo.h", "rx_guard.c", "rx_guard.h", "ptt.c", "ptt.h", "tx_timeout.h"):
             shutil.copy2(ROOT / "firmware/main" / name, directory / name)
         (directory / "stubs.h").write_text(STUBS, encoding="utf-8")
-        for name in ("esp_err.h", "esp_timer.h", "esp_log.h", "board_hw.h", "sa818_cfg.h", "nvs.h",
+        for name in ("esp_err.h", "esp_timer.h", "esp_log.h", "board_hw.h", "sa818_cfg.h", "nvs.h", "voice.h",
                      "freertos/FreeRTOS.h", "freertos/semphr.h", "freertos/task.h"):
             (directory / name).write_text('#include "stubs.h"\n', encoding="utf-8")
         (directory / "test.c").write_text(HARNESS, encoding="utf-8")

@@ -294,15 +294,15 @@ static int64_t s_rf_prefix_us;
 static bool s_mod_sq_open;
 static int s_sq_gpio=40,s_sq_gpio_run,s_net_rx_gain=16;
 static void bridge_rx_inhibit(void){}
-static void bridge_rx_tap(const int16_t *p,size_t n,bool open,bool enabled){if(open&&enabled){memcpy(net+net_n,p,n*2);net_n+=n;}}
+static void bridge_rx_tap(const int16_t *p,size_t n,bool open,bool enabled,int64_t cos,uint32_t gen,uint8_t guard){(void)cos;(void)gen;(void)guard;if(open&&enabled){memcpy(net+net_n,p,n*2);net_n+=n;}}
 static void sdr_rx_push(const int16_t *p,size_t n,bool open){if(open){memcpy(phone+phone_n,p,n*2);phone_n+=n;}}
 '''
 RF_TEST=r'''
 static void reset(void){net_n=phone_n=s_rf_prefix_n=0;s_mod_sq_open=false;s_sq_gpio_run=1;}
 int main(void){
  int16_t a[256],b[256];for(int i=0;i<256;i++){a[i]=1000+i;b[i]=2000+i;}
- reset();rf_forward_block(a,256,true,0,1000000);assert(!net_n&&!phone_n);
- s_mod_sq_open=true;s_sq_gpio_run=2;rf_forward_block(b,256,true,0,1016000);
+ reset();rf_forward_block(a,256,true,0,1000000,0,0,0);assert(!net_n&&!phone_n);
+ s_mod_sq_open=true;s_sq_gpio_run=2;rf_forward_block(b,256,true,0,1016000,0,0,0);
  assert(net_n==512 && phone_n==512 && !memcmp(net,a,512) && !memcmp(net+256,b,512));
  assert(!memcmp(phone,net,1024));
  // Exercise the actual final DAC-mute conditional independently of fanout.
@@ -312,20 +312,20 @@ int main(void){
  assert(net[0]==1000 && phone[0]==1000);
  puts("PASS hardware COS prefix and speaker mute preserve network/phone first samples");
 
- reset();rf_forward_block(a,256,true,1,1000000);s_mod_sq_open=true;
- rf_forward_block(b,256,true,0,1016000);assert(net_n==256 && net[0]==2000 && phone_n==512);
- reset();rf_forward_block(a,256,true,2,1000000);s_mod_sq_open=true;
- rf_forward_block(b,256,true,0,1016000);assert(phone_n==256 && phone[0]==2000 && net_n==512);
- reset();rf_forward_block(a,256,true,0,1000000);s_mod_sq_open=true;
- rf_forward_block(b,256,true,3,1016000);assert(!phone_n&&!net_n);
+ reset();rf_forward_block(a,256,true,1,1000000,0,0,0);s_mod_sq_open=true;
+ rf_forward_block(b,256,true,0,1016000,0,0,0);assert(net_n==256 && net[0]==2000 && phone_n==512);
+ reset();rf_forward_block(a,256,true,2,1000000,0,0,0);s_mod_sq_open=true;
+ rf_forward_block(b,256,true,0,1016000,0,0,0);assert(phone_n==256 && phone[0]==2000 && net_n==512);
+ reset();rf_forward_block(a,256,true,0,1000000,0,0,0);s_mod_sq_open=true;
+ rf_forward_block(b,256,true,3,1016000,0,0,0);assert(!phone_n&&!net_n);
  puts("PASS capture-time/current guard masks prevent prefix replay across protection");
 
- reset();rf_forward_block(a,256,true,0,1000000);rf_forward_block(b,256,false,0,1016000);
- s_mod_sq_open=true;rf_forward_block(b,256,true,0,1032000);assert(net_n==256&&net[0]==2000);
- reset();rf_forward_block(a,256,true,0,1000000);s_mod_sq_open=true;
- rf_forward_block(b,256,true,0,1100000);assert(net_n==256&&net[0]==2000);
- reset();rf_forward_block(a,256,true,0,1000000);s_mod_sq_open=true;current_mode=2;
- rf_forward_block(b,256,true,0,1016000);assert(net_n==256&&net[0]==2000);
+ reset();rf_forward_block(a,256,true,0,1000000,0,0,0);rf_forward_block(b,256,false,0,1016000,0,0,0);
+ s_mod_sq_open=true;rf_forward_block(b,256,true,0,1032000,0,0,0);assert(net_n==256&&net[0]==2000);
+ reset();rf_forward_block(a,256,true,0,1000000,0,0,0);s_mod_sq_open=true;
+ rf_forward_block(b,256,true,0,1100000,0,0,0);assert(net_n==256&&net[0]==2000);
+ reset();rf_forward_block(a,256,true,0,1000000,0,0,0);s_mod_sq_open=true;current_mode=2;
+ rf_forward_block(b,256,true,0,1016000,0,0,0);assert(net_n==256&&net[0]==2000);
  puts("PASS TX/preview discontinuity and stale COS candidate discard old prefix");
  return 0;
 }

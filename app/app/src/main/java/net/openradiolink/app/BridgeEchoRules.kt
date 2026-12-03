@@ -57,6 +57,8 @@ internal object BridgeEchoRules {
             "context_changed" -> "模式或桥接状态改变，已取消"
             "disabled" -> "伪回波已关闭"
             "cancelled" -> "已取消"
+            "short_rx" -> "接收时间过短，已跳过"
+            "rx_aborted" -> "接收话段未正常结束，已跳过"
             else -> "状态未知"
         }
         val delay = (event.opt("actual_delay_ms") as? Number)?.toLong()

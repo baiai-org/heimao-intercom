@@ -1078,10 +1078,11 @@ int voice_take_meter_out(void)
 /* The speaker pop mute must never erase audio sent to the network/phone.
  * One hardware-COS confirmation block may be replayed only after valid COS,
  * with both capture-time and current receive-guard masks applied. */
-static void rf_forward_one(const int16_t *pcm, size_t n, bool open, bool rf_audio, uint8_t blocked)
+static void rf_forward_one(const int16_t *pcm, size_t n, bool open, bool rf_audio, uint8_t blocked,
+                           int64_t cos_off_us, uint32_t cos_voice_generation, uint8_t cos_guard_outputs)
 {
     if (blocked & RX_GUARD_OUT_NET) { bridge_rx_inhibit(); }
-    else { bridge_rx_tap(pcm, n, open, rf_audio); }
+    else { bridge_rx_tap(pcm, n, open, rf_audio, cos_off_us, cos_voice_generation, cos_guard_outputs); }
     int16_t phone[OUT_MAX];
     memcpy(phone, pcm, n * sizeof(*pcm));
     (void)gain_mul(phone, n, s_net_rx_gain);
@@ -1089,16 +1090,17 @@ static void rf_forward_one(const int16_t *pcm, size_t n, bool open, bool rf_audi
 }
 
 static void rf_forward_block(const int16_t *pcm, size_t n, bool rf_audio,
-                             uint8_t blocked, int64_t block_start)
+                             uint8_t blocked, int64_t block_start,
+                             int64_t cos_off_us, uint32_t cos_voice_generation, uint8_t cos_guard_outputs)
 {
     const bool open = rf_audio && s_mod_sq_open;
     const uint8_t mode = netcom_mode();
     if (s_rf_prefix_n && open && block_start >= s_rf_prefix_us &&
         block_start - s_rf_prefix_us <= 64000 && mode == s_rf_prefix_mode) {
-        rf_forward_one(s_rf_prefix, s_rf_prefix_n, true, true, blocked | s_rf_prefix_blocked);
+        rf_forward_one(s_rf_prefix, s_rf_prefix_n, true, true, blocked | s_rf_prefix_blocked, 0, 0, 0);
     }
     s_rf_prefix_n = 0;
-    rf_forward_one(pcm, n, open, rf_audio, blocked);
+    rf_forward_one(pcm, n, open, rf_audio, blocked, cos_off_us, cos_voice_generation, cos_guard_outputs);
     if (rf_audio && !s_mod_sq_open && s_sq_gpio >= 0 && s_sq_gpio_run == 1 && n <= OUT_MAX) {
         memcpy(s_rf_prefix, pcm, n * sizeof(*pcm));
         s_rf_prefix_n = n; s_rf_prefix_blocked = blocked; s_rf_prefix_us = block_start;
@@ -1327,6 +1329,9 @@ static void monitor_task(void *arg)
          * amplifier is pinned on by the test itself.
          */
         const bool was_open = s_mod_sq_open;
+        int64_t cos_off_us = 0;
+        uint32_t cos_voice_generation = 0;
+        uint8_t cos_guard_outputs = 0;
         if (!s_amp_noise_test) {
             const uint32_t blk_raw_mean = (n > 0) ? (blk_raw_sum / (uint32_t)n) : 0;
             s_bias_raw = (int)blk_raw_mean;
@@ -1366,7 +1371,10 @@ static void monitor_task(void *arg)
                     s_mod_sq_open = want;
                     ptt_trace_note(want ? PTT_TRACE_COS_ON : PTT_TRACE_COS_OFF,
                                    (unsigned)netcom_mode(), (uint32_t)s_sq_gpio, 0);
-                    if (!want) { sa818_cfg_arm_refresh(); }   /* an over just ended */
+                    if (!want) {
+                        cos_voice_generation = ptt_voice_generation(&cos_off_us, &cos_guard_outputs);
+                        sa818_cfg_arm_refresh();
+                    }
                     if (want) {
                         if (!echo_amp_restore_pending && !bridge_echo_settling()) {
                             board_amp_enable(true);
@@ -1417,6 +1425,7 @@ static void monitor_task(void *arg)
                 }
                 ESP_LOGI(TAG, "module squelch OPEN -- amplifier on");
             } else if (s_mod_sq_open && s_mod_sq_off_run >= MOD_SQ_OFF_BLOCKS) {
+                cos_voice_generation = ptt_voice_generation(&cos_off_us, &cos_guard_outputs);
                 s_mod_sq_open = false;
                 s_mod_sq_on_run = 0;
                 s_sq_quiet_ms = 0;
@@ -1700,7 +1709,8 @@ static void monitor_task(void *arg)
                 bridge_echo_cancel();
             }
             if (!rf_profile_ready) { s_rf_prefix_n = 0; }
-            rf_forward_block(out, (size_t)m, rf_audio && rf_profile_ready, rx_blocked, block_start);
+            rf_forward_block(out, (size_t)m, rf_audio && rf_profile_ready, rx_blocked, block_start,
+                             cos_off_us, cos_voice_generation, cos_guard_outputs);
 
             /*
              * SDR mode: follow the same module squelch state as RF -> network.

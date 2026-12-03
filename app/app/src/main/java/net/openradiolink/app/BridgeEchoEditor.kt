@@ -19,6 +19,7 @@ private const val BRIDGE_ECHO_GUARD_NOTE =
 
 @Composable internal fun BridgeEchoEditor(manager: DeviceManager, p: DeviceProfile, s: SessionView, mode: Int) {
     val config = BridgeEchoRules.read(s.status, mode)
+    val echoStatus = s.status.optJSONObject("bridge_echo")
     val rxGuardConfig = RxGuardRules.read(s.status, mode)
     var open by remember(p.id, mode) { mutableStateOf(false) }
     val ready = s.connected && !s.maintenance
@@ -26,9 +27,8 @@ private const val BRIDGE_ECHO_GUARD_NOTE =
         if (config == null) {
             Text("当前固件不支持伪回波功能，请升级配套固件。", color = secondary)
         } else {
-            val be = s.status.optJSONObject("bridge_echo")
-            val state = be?.optString("state").orEmpty()
-            val remaining = be?.optInt("remaining_ms", 0) ?: 0
+            val state = echoStatus?.optString("state").orEmpty()
+            val remaining = echoStatus?.optInt("remaining_ms", 0) ?: 0
             val active = s.status.value("intercom.mode").toIntOrNull() == mode
             val bridgeReady = s.status.value("bridge.active") == "1"
             val guardActive = active && (s.status.optJSONObject("rx_guard")?.optInt("blocked") ?: 0) != 0
@@ -161,7 +161,11 @@ private const val BRIDGE_ECHO_GUARD_NOTE =
                         Text("物理中继可能回送载波并重复触发伪回波。", color = amber, style = MaterialTheme.typography.bodySmall)
                     }
                     Text(
-                        "有效手台信号松键后开始计时，语音和网络尾音收尾完成后才发回空白载波。真实通联优先，会取消本次回波。回波结束后进入独立的 150 ms 消抖。",
+                        if (echoStatus?.has("last") == true) {
+                            "有效手台信号松键后开始计时，语音和网络尾音收尾完成后才发回空白载波。真实通联优先，会取消本次回波。回波结束后进入独立的 150 ms 消抖。"
+                        } else {
+                            "当前固件在手台信号松键且语音和网络尾音收尾完成后开始计时，到期发回空白载波。回波结束后进入独立的 150 ms 消抖。"
+                        },
                         color = secondary,
                         style = MaterialTheme.typography.bodySmall,
                     )

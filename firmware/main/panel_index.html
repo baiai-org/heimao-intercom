@@ -3045,7 +3045,7 @@ button {
 
       <!-- Dual 24-Segment Bargraphs (RF Level dBm + Audio Peak VU) -->
       <div class="meters-box">
-        <div class="meter-row" id="rfMeterRow" title="基于 AT1846S 基准估算（RSSI − 137 dBm），未经逐台综测校准，仅供参考">
+        <div class="meter-row" id="rfMeterRow" title="射频接收电平为补偿估算值，电平条表示相对强度">
           <span class="meter-lbl">RF LEVEL</span>
           <div class="seg-meter" id="sMeterSegs"></div>
           <span class="meter-val" id="sMeterVal">-- dBm</span>
@@ -3937,30 +3937,37 @@ function wifiIcon(r) {
   apply(theme, false);
 })();
 
-/* SA818S / AT1846S RF RSSI -> estimated dBm (AT1846S baseline offset: -137 dBm). */
-const RF_RSSI_DBM_OFFSET = -137;
-function formatRfDbm(rssi, isTx) {
+/* SA818S / AT1846S RF RSSI: the board supplies the compensated estimate. */
+const RF_RSSI_LEGACY_OFFSET = -137;
+let rfMeterRead = 0, rfMeterShown = 0, rfMeterExpiry = 0;
+function formatRfDbm(rssi, isTx, dbm) {
   if (isTx) return 'TX';
-  const n = Number(rssi);
-  if (!Number.isFinite(n) || n < 0) return '-- dBm';
-  return (Math.round(n) + RF_RSSI_DBM_OFFSET) + ' dBm';
+  if (dbm !== undefined) return Number.isInteger(dbm) ? dbm + ' dBm' : '-- dBm';
+  return Number.isInteger(rssi) && rssi >= 0 ? (rssi + RF_RSSI_LEGACY_OFFSET) + ' dBm' : '-- dBm';
 }
 function rfMeterPct(rssi, isTx) {
-  if (isTx) return 0;
-  const n = Number(rssi);
-  if (!Number.isFinite(n) || n < 0) return 0;
-  return Math.min(100, Math.max(0, Math.round(n * 100 / 120)));
+  if (isTx || !Number.isInteger(rssi) || rssi < 0) return 0;
+  return Math.min(100, Math.round(rssi * 100 / 120));
 }
-function updateRfMeter(rssi, isTx) {
-  setSegMeter('sMeterSegs', rfMeterPct(rssi, isTx));
+function updateRfMeter(s, isTx, read) {
+  if (read < rfMeterShown) return;
+  rfMeterShown = read;
+  clearTimeout(rfMeterExpiry);
+  const {rssi, rf_rx_dbm: dbm, rssi_age_ms: age} = s;
+  const shown = !isTx && (dbm === undefined || Number.isInteger(dbm));
+  setSegMeter('sMeterSegs', rfMeterPct(rssi, !shown));
   const valEl = $('sMeterVal');
-  if (valEl) valEl.textContent = formatRfDbm(rssi, isTx);
+  if (valEl) valEl.textContent = formatRfDbm(rssi, isTx, dbm);
   const rowEl = $('rfMeterRow');
+  const raw = Number.isInteger(rssi) && rssi >= 0;
   if (rowEl) {
-    rowEl.title = isTx ? '发射中' :
-      ('基于 AT1846S 基准估算（RSSI − 137 dBm' +
-       (Number.isFinite(Number(rssi)) && Number(rssi) >= 0 ? ('，原始值 ' + Math.round(Number(rssi))) : '') +
-       '），未经逐台综测校准，仅供参考');
+    rowEl.title = isTx ? '发射中' : (shown ?
+      (dbm === undefined ? '旧版射频估算' : '射频接收电平补偿估算值') + (raw ? '，原始 RSSI ' + rssi : '') :
+      '等待有效射频样本' + (raw ? '，上次原始 RSSI ' + rssi : ''));
+  }
+  if (shown && Number.isInteger(dbm) && Number.isInteger(age)) {
+    rfMeterExpiry = setTimeout(() => updateRfMeter({...s, rf_rx_dbm: null}, false, read),
+      Math.max(0, 1500 - age));
   }
 }
 
@@ -6498,7 +6505,8 @@ let bridgeEchoLoading = false, bridgeEchoAttempts = 0, bridgeEchoNext = 0;
 function ensureBridgeEchoViews() {
   if (bridgeEchoViews.length) return;
   if (window.ORLBridgeEcho) {
-    [1,2].forEach(mode => bridgeEchoViews.push(window.ORLBridgeEcho.mount($('bridgeEcho'+mode), mode, cmd)));
+    [1,2].forEach(mode => bridgeEchoViews.push(window.ORLBridgeEcho.mount(
+      $('bridgeEcho'+mode), mode, cmd, () => panelReadJson('/api/status'))));
     if (window._st) bridgeEchoViews.forEach(view => view.sync(window._st));
     return;
   }
@@ -6519,12 +6527,12 @@ function ensureBridgeEchoViews() {
   const timer=setTimeout(finish,5000);script.onload=finish;script.onerror=finish;document.head.append(script);
 }
 ensureBridgeEchoViews();
-function syncBridge(st) {
+function syncBridge(st, echoReadAt) {
   ensureRxGuardViews();
   rxGuardViews.forEach(view => view.sync(st));
   if (typeof ensureBridgeEchoViews === 'function') {
     ensureBridgeEchoViews();
-    bridgeEchoViews.forEach(view => view.sync(st));
+    bridgeEchoViews.forEach(view => view.sync(st, echoReadAt));
   }
   const b = (st && st.bridge) || { en: 0, chan: 0, active: 0, keyed: 0, chan_name: '' };
   for (const p of ['1', '2']) {
@@ -7069,6 +7077,7 @@ function pttText(s, isTx) {
 
 async function refreshMeter() {
   if (panelMeterBusy) return; panelMeterBusy = true;
+  const rfRead = ++rfMeterRead;
   const readTalkEpoch = talkEpoch;
   try {
     const s = await panelReadJson('/api/live');
@@ -7118,7 +7127,7 @@ async function refreshMeter() {
     $('ampBadge').textContent = s.mod_sq ? '● PA 功放激活' : 'PA 功放待机';
     $('ampBadge').className = 'tag-chip ' + (s.mod_sq ? 'live' : '');
 
-    updateRfMeter(s.rssi, isTx);
+    updateRfMeter(s, isTx, rfRead);
 
     const afPct = Math.min(100, Math.round(s.peak / 327));
     setSegMeter('afMeterSegs', afPct);
@@ -7150,6 +7159,8 @@ async function refreshMeter() {
 async function refresh() {
   if (panelRefreshBusy) return false;
   panelRefreshBusy = true;
+  const rfRead = ++rfMeterRead;
+  const bridgeEchoReadAt = performance.now();
   const tailReadEpoch = tailPending ? -1 : tailEpoch;
   const timeoutReadEpoch = txTimeoutEpoch;
   const sdrReadEpoch = SDR.sessionEpoch;
@@ -7255,7 +7266,7 @@ async function refresh() {
     $('ampBadge').textContent = s.mod_sq ? '● PA 功放激活' : 'PA 功放待机';
     $('ampBadge').className = 'tag-chip ' + (s.mod_sq ? 'live' : '');
 
-    updateRfMeter(s.rssi, isTx);
+    updateRfMeter(s, isTx, rfRead);
 
     const afPct = Math.min(100, Math.round(s.peak / 327));
     setSegMeter('afMeterSegs', afPct);
@@ -7299,7 +7310,7 @@ async function refresh() {
     $('ixState2').textContent = ist;
     $('ixDiag2').textContent = s.intercom.diag ? ('诊断: ' + s.intercom.diag) : '状态正常';
     if (s.intercom.mode === 1 && s.np2p) renderNp2p(s);
-    syncBridge(s);
+    syncBridge(s, bridgeEchoReadAt);
 
     if (s.sdr) {
       const micOk = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);

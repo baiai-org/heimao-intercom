@@ -62,5 +62,9 @@ class BridgeEchoRulesTest {
         last.put("reason", "rx_guard").put("actual_delay_ms", JSONObject.NULL)
             .put("actual_duration_ms", JSONObject.NULL)
         assertEquals("最近一次伪回波 · 接收保护中，已跳过", BridgeEchoRules.lastSummary(status, 1))
+        last.put("reason", "short_rx")
+        assertEquals("最近一次伪回波 · 接收时间过短，已跳过", BridgeEchoRules.lastSummary(status, 1))
+        last.put("reason", "rx_aborted")
+        assertEquals("最近一次伪回波 · 接收话段未正常结束，已跳过", BridgeEchoRules.lastSummary(status, 1))
     }
 }

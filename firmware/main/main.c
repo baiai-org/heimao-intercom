@@ -1961,41 +1961,50 @@ static void pd_polarity_probe(void)
  * Services the PTT state machine.  Priority is above the console so the TX
  * deadline is honoured even if a long console command is running.
  */
+static TaskHandle_t s_ptt_task;
+
+static void ptt_wake(void)
+{
+    if (s_ptt_task) { xTaskNotifyGive(s_ptt_task); }
+}
+
 static void ptt_task(void *arg)
 {
     (void)arg;
-    int tick = 0;
     for (;;) {
         ptt_tick();
         bridge_echo_tick();
 
-        /*
-         * Poll RSSI here rather than in the audio task: sa818_read_rssi() does a
-         * UART round trip, and doing that inside the 8 kHz monitor loop would
-         * stall the stream.  It is cached in the sa818 state, so the audio log
-         * can print it for free.
-         */
-        if (++tick >= 50) {                 /* ~500 ms */
-            tick = 0;
-            if (!ptt_is_transmitting()) {
-                int rssi = -1;
-                (void)sa818_read_rssi(&rssi); /* display/diagnosis only */
+        /* Keep the normal PTT cadence, and wake sooner for an echo edge. */
+        TickType_t wait = pdMS_TO_TICKS(10);
+        const int64_t deadline = bridge_echo_deadline_us();
+        if (deadline) {
+            const int64_t left_us = deadline - esp_timer_get_time();
+            if (left_us <= 0) { continue; }
+            const uint32_t left_ms = (uint32_t)((left_us + 999) / 1000);
+            if (left_ms < 10) { wait = pdMS_TO_TICKS(left_ms); }
+        }
+        (void)ulTaskNotifyTake(pdTRUE, wait);
+    }
+}
+
+static void rf_diagnostics_task(void *arg)
+{
+    (void)arg;
+    int64_t next_rssi_us = esp_timer_get_time() + 500000;
+    static char level[192];
+    for (;;) {
+        const int64_t now = esp_timer_get_time();
+        if (now >= next_rssi_us) {
+            next_rssi_us = now + 500000;
+            if (ptt_owner() == PTT_OWNER_NONE && !ptt_is_transmitting()) {
+                (void)sa818_read_rssi(NULL);
             }
         }
-
-        /*
-         * Print the level line the audio task formatted.  Doing it here keeps a
-         * blocking console write out of the task that drains the ADC pool, which
-         * is what made the pool overflow about once every eight seconds.
-         */
-        {
-            static char lvl[192];
-            if (voice_take_level_line(lvl, sizeof(lvl))) {
-                ESP_LOGI(TAG, "%s", lvl);
-            }
+        if (voice_take_level_line(level, sizeof(level))) {
+            ESP_LOGI(TAG, "%s", level);
         }
-
-        vTaskDelay(pdMS_TO_TICKS(10));
+        vTaskDelay(pdMS_TO_TICKS(25));
     }
 }
 
@@ -2069,7 +2078,9 @@ void app_main(void)
      * task ptt" showed a 2560-byte high-water mark against a 3072-byte stack:
      * the common path fits, the rare report path does not.
      */
-    xTaskCreate(ptt_task, "ptt", 4096, NULL, 6, NULL);
+    xTaskCreate(ptt_task, "ptt", 4096, NULL, 6, &s_ptt_task);
+    bridge_echo_set_wake(ptt_wake);
+    xTaskCreate(rf_diagnostics_task, "rf_diag", 4096, NULL, 4, NULL);
 
     /* 8 KB: the console runs captures and long prints, and an undersized stack
      * here shows up as a boot loop from a stack-overflow panic. */

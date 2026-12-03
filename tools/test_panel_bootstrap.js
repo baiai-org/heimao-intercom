@@ -32,7 +32,7 @@ function runtime() {
   state.response = url => ({ok: true, status: 200, json: async () => state.values[url]});
   state.fetch = async url => state.response(url);
   const context = vm.createContext({AbortController, Set, window: {},
-    Date:{now:()=>state.now}, document: {activeElement: null,createElement:()=>({setAttribute(){},style:{},after(){}})},
+    Date:{now:()=>state.now}, performance:{now:()=>state.now}, document: {activeElement: null,createElement:()=>({setAttribute(){},style:{},after(){}})},
     $: id => {assert(elements.has(id), id); return elements.get(id);},
     escHtml: text => String(text ?? '').replace(/[&<>"']/g, '_'),
     log: (...args) => state.logs.push(args), wifiIcon: () => '', setSegMeter() {},

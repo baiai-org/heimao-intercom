@@ -82,6 +82,8 @@ bool netcom_tx_room(size_t, bool, int64_t);
 void netcom_tx_end(void);
 bool ptt_bridge_keyed(void);
 int ptt_owner(void);
+static void ptt_control_lock(void) {}
+static void ptt_control_unlock(void) {}
 void ptt_bridge_key(bool);
 void voice_monitor_borrow(const char *);
 void voice_monitor_release(const char *);
@@ -100,6 +102,9 @@ size_t tail_fetch(int, size_t, int16_t *, size_t);
 HARNESS = r'''
 #include "channel_control.c"
 #include "bridge.c"
+extern int64_t observed_cos_off_us;
+extern uint32_t observed_cos_rx_ms;
+extern uint8_t observed_cos_guard_outputs;
 void audio_spectrum_tap(audio_spectrum_path_t path, const int16_t *pcm, size_t n)
 { (void)path; (void)pcm; (void)n; }
 void audio_spectrum_tap_session(audio_spectrum_path_t path, uint32_t session,
@@ -286,9 +291,9 @@ void voice_monitor_release(const char *who) {
     (void)who; ++releases;
     /* A final monitor block can run during release. It must not reopen TX,
      * and the tap mutex must already have been released by bridge_apply. */
-    if (probe_release) bridge_rx_tap(pcm, 5, true, true);
+    if (probe_release) bridge_rx_tap(pcm, 5, true, true, 0, 0, 0);
 }
-static void tap(bool open, bool enabled) { bridge_rx_tap(pcm, 5, open, enabled); }
+static void tap(bool open, bool enabled) { bridge_rx_tap(pcm, 5, open, enabled, open ? 0 : esp_timer_get_time(), 0, 0); }
 int main(void) {
     channels_get(0, NULL, 0, &current);
     bridge_init();
@@ -313,8 +318,8 @@ int main(void) {
     /* Missing/empty blocks must not flap a still-open stream. */
     tap(true, true);
     assert(!bridge_rf_config_begin());
-    bridge_rx_tap(NULL, 0, true, true);
-    bridge_rx_tap(NULL, 5, true, true);
+    bridge_rx_tap(NULL, 0, true, true, 0, 0, 0);
+    bridge_rx_tap(NULL, 5, true, true, 0, 0, 0);
     assert(ends == 1);
     bridge_rx_end(); bridge_rx_end(); assert(ends == 2);
 
@@ -352,17 +357,17 @@ int main(void) {
     tune_error = ESP_OK;
     assert(bridge_set_chan(1) == ESP_OK && bridge_chan() == 1 && bridge_active());
     tail_enabled = true;
-    bridge_rx_tap(pcm, 5, true, true);
+    bridge_rx_tap(pcm, 5, true, true, 0, 0, 0);
     const unsigned before_samples = samples, before_ends = ends;
     inhibited = RX_GUARD_OUT_NET;
-    bridge_rx_tap(pcm, 5, true, true);
-    bridge_rx_tap(pcm, 5, true, true);
+    bridge_rx_tap(pcm, 5, true, true, 0, 0, 0);
+    bridge_rx_tap(pcm, 5, true, true, 0, 0, 0);
     assert(samples == before_samples && ends == before_ends + 1 && tail_reads == 0);
     inhibited = 0;
-    bridge_rx_tap(pcm, 5, true, true);
+    bridge_rx_tap(pcm, 5, true, true, 0, 0, 0);
     bridge_rx_inhibit();
     assert(tail_reads == 0);
-    bridge_rx_tap(pcm, 5, true, true);
+    bridge_rx_tap(pcm, 5, true, true, 0, 0, 0);
     tap(false, true); tap(false, true);
     assert(tail_reads == 1); /* a normal over still has exactly one tone */
     /* Re-selecting the same bridge channel must restore a profile changed by
@@ -411,9 +416,15 @@ int main(void) {
     tap(true, true);
     assert(started_level == RF_DENOISE_LEVEL_STANDARD);
     assert(bridge_denoise_set(1, false, true) == ESP_OK);
-    tap(false, true);
+    const int64_t cos_off = s_rx_start_us + 70000;
+    clock_ms = cos_off / 1000 + 1;
+    observed_cos_off_us = 0;
+    bridge_rx_tap(pcm, 5, false, true, cos_off, 3, 4);
+    assert(s_rx.open && observed_cos_off_us == 0);
+    clock_ms += 100;
     tap(false, true);
     assert(event_n == at + 3 && !memcmp(events + at, "SSE", 3));
+    assert(observed_cos_off_us == cos_off && observed_cos_rx_ms == 70 && observed_cos_guard_outputs == 4);
     at = event_n;
     tap(true, true);
     assert(event_n == at + 1 && events[at] == 'S');

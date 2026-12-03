@@ -14,7 +14,8 @@ HEADERS={
  'esp_timer.h':'#include <stdint.h>\nint64_t esp_timer_get_time(void);',
  'netcom.h':'#include <stdbool.h>\n#define NETCOM_MODE_LOCAL 0\nint netcom_mode(void);\nbool netcom_tx_ready(void);',
  'ptt.h':'#define PTT_TX 2\nint ptt_get_state(void);',
- 'sa818.h':'typedef struct { int rssi; } sa818_state_t;\nconst sa818_state_t *sa818_state(void);',
+ 'sa818.h':'typedef struct { int raw, age_ms, dbm; bool valid; } sa818_rssi_t;\nsa818_rssi_t sa818_rssi_snapshot(void);',
+ 'sa818_cfg.h':'bool sa818_cfg_tx_ready(void);',
 }
 HARNESS=r'''
 #include <assert.h>
@@ -26,7 +27,7 @@ HARNESS=r'''
 static radio_led_state_t leds;
 static bool keyed, ready;
 static int mode, ptt;
-static sa818_state_t rf_state={.rssi=42};
+static sa818_rssi_t rf_state={.raw=52, .age_ms=124, .dbm=-90, .valid=true};
 static int64_t stamp=1000000;
 static int random_calls;
 uint32_t esp_random(void){++random_calls;return 0x1234abcd;}
@@ -36,7 +37,8 @@ const char *device_identity_id(void){return "board-A";}
 int netcom_mode(void){return mode;}
 bool netcom_tx_ready(void){return ready;}
 int ptt_get_state(void){return ptt;}
-const sa818_state_t *sa818_state(void){return &rf_state;}
+sa818_rssi_t sa818_rssi_snapshot(void){return rf_state;}
+bool sa818_cfg_tx_ready(void){return true;}
 void radio_led_get_state(radio_led_state_t *out){*out=leds;}
 static void emit(void){
     struct {char json[RADIO_ACTIVITY_JSON_SIZE];unsigned char guard[16];} b;
@@ -56,6 +58,8 @@ int main(void){
     ready=false;emit(); /* stale network flags ignored after disconnect */
     ready=true;mode=0;emit(); /* mode change ignores previous engine */
     leds.net_rx=leds.net_tx=false;leds.rf_rx=true;leds.cos_valid=false;emit(); /* invalid COS */
+    rf_state.valid=false;rf_state.age_ms=1501;emit(); /* stale RX raw retained */
+    rf_state=(sa818_rssi_t){.raw=-1,.age_ms=-1};emit(); /* RX not yet sampled */
     mode=2;ready=true;
     char a[RADIO_ACTIVITY_JSON_SIZE],b[RADIO_ACTIVITY_JSON_SIZE];
     uint32_t sig=radio_activity_json(a,sizeof(a));
@@ -73,8 +77,11 @@ def main():
         exe=directory/'test.exe';env=dict(os.environ,TEMP=temp,TMP=temp,TMPDIR=temp)
         subprocess.run([shutil.which('gcc'),'-std=c11','-Wall','-Wextra','-Werror','-I',temp,str(directory/'test.c'),'-o',str(exe)],check=True,env=env)
         frames=[json.loads(s) for s in subprocess.check_output([str(exe)],text=True).splitlines()]
-        assert [(s['tx_active'],s['rx_active']) for s in frames]==[(False,False),(False,True),(True,False),(True,False),(True,True),(False,False),(False,False),(False,False)]
-        assert all(s['boot_id']=='1234abcd' and s['device_id']=='board-A' and s['type']=='activity' and s['rssi']==42 for s in frames)
+        assert [(s['tx_active'],s['rx_active']) for s in frames]==[(False,False),(False,True),(True,False),(True,False),(True,True),(False,False),(False,False),(False,False),(False,False),(False,False)]
+        assert all(s['boot_id']=='1234abcd' and s['device_id']=='board-A' and s['type']=='activity' for s in frames)
+        assert [s['rssi'] for s in frames]==[52]*9+[-1]
+        assert [s['rf_rx_dbm'] for s in frames]==[-90,-90,None,None,None,-90,-90,-90,None,None]
+        assert [s['rssi_age_ms'] for s in frames]==[124]*8+[1501,None]
         assert all(a['sample_us']<b['sample_us'] for a,b in zip(frames,frames[1:]))
         print('PASS: actual activity serializer; RF bridge/network-only TX; steady network flags; mode/disconnect/COS validity; boot/timestamp; bounded buffer')
 

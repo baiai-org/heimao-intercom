@@ -16,6 +16,7 @@ PREFIX=r'''
 #include "ptt.h"
 #include "sa818_cfg.h"
 #include "bridge.h"
+#include "bridge_echo.h"
 #include "netcom.h"
 #include "sdr.h"
 #include "voice.h"
@@ -55,6 +56,22 @@ void bridge_rx_stats(bridge_rx_stats_t *s){*s=(bridge_rx_stats_t){.captured_samp
 void netcom_tx_audio_stats(netcom_tx_audio_stats_t *s){
  *s=(netcom_tx_audio_stats_t){.accepted_samples=UINT32_MAX,.expired_frames=2,.encode_errors=3,.send_errors=4};
 }
+static bool with_echo;
+void bridge_echo_status(bridge_echo_status_t *status) {
+    *status = (bridge_echo_status_t){0};
+    if (with_echo) {
+        const int64_t base = INT64_C(9000000000000000000);
+        status->last = (bridge_echo_event_t){
+            .mode=2, .reason=BRIDGE_ECHO_EVENT_COMPLETED, .delay_ms=200, .duration_ms=300,
+            .cos_off_us=base, .rfnet_end_us=base+1000000, .target_us=base+1000000,
+            .rf_on_us=base+1002000, .rf_off_us=base+1303000,
+        };
+    }
+}
+const char *bridge_echo_event_reason_name(bridge_echo_event_reason_t reason) {
+    assert(reason == BRIDGE_ECHO_EVENT_COMPLETED);
+    return "completed";
+}
 uint8_t netcom_mode(void){return NETCOM_MODE_NETP2P;}
 static int httpd_get_client_list(httpd_handle_t h,size_t *n,int *fds){(void)h;assert(*n>=2);*n=2;fds[0]=7;fds[1]=8;return ESP_OK;}
 static int httpd_resp_send_err(httpd_req_t *req,int code,const char *text){(void)req;(void)text;assert(code==500);return ESP_FAIL;}
@@ -68,24 +85,33 @@ size_t ptt_trace_snapshot(ptt_trace_event_t *events,size_t capacity,uint32_t *se
 TEST=r'''
 int main(void){httpd_req_t req={0};
  for(unsigned i=1;i<=2;i++){allocation=0;fail_at=i;assert(h_diagnostics(&req)==ESP_FAIL&&alive==0);}
- allocation=fail_at=0;assert(h_diagnostics(&req)==ESP_OK&&alive==0);puts(response);return 0;}
+ allocation=fail_at=0;assert(h_diagnostics(&req)==ESP_OK&&alive==0);puts(response);
+ with_echo=true;assert(h_diagnostics(&req)==ESP_OK&&alive==0);puts(response);return 0;}
 '''
 def main():
     source=(ROOT/'firmware/main/net_http.c').read_text('utf-8')
-    code=PREFIX+''.join(function(source,n) for n in ('radio_config_json','http_clients','h_diagnostics'))+TEST
+    echo_json=source[source.index('enum { BRIDGE_ECHO_EVENT_JSON_SIZE'):source.index('static esp_err_t h_diagnostics')]
+    code=PREFIX+''.join(function(source,n) for n in ('radio_config_json','http_clients'))+echo_json+function(source,'h_diagnostics')+TEST
     scratch=ROOT/'.tmp';scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='diagnostics-',dir=scratch) as temp:
         d=Path(temp);(d/'esp_err.h').write_text('typedef int esp_err_t;\n')
         (d/'esp_http_server.h').write_text('typedef void *httpd_handle_t;\n')
         (d/'test.c').write_text(code,encoding='utf-8');exe=d/'test.exe';env=dict(os.environ,TEMP=temp,TMP=temp,TMPDIR=temp)
         subprocess.run(['gcc','-std=c11','-Wall','-Wextra','-Werror','-I',str(d),'-I',str(ROOT/'firmware/main'),str(d/'test.c'),'-o',str(exe)],check=True,env=env)
-        raw=subprocess.check_output([str(exe)],env=env,text=True);data=json.loads(raw)
+        lines=subprocess.check_output([str(exe)],env=env,text=True).splitlines()
+        assert len(lines)==2 and json.loads(lines[0])['bridge_echo_last'] is None
+        raw=lines[1]
+        data=json.loads(raw)
+        event=data['bridge_echo_last']
+        assert event['mode']==2 and event['reason']=='completed'
+        assert event['cos_off_us']==9000000000000000000
+        assert event['actual_delay_ms']==1002 and event['actual_duration_ms']==301
         assert len(data['events'])==64 and data['event_sequence']==4294967295
         assert all(len(e)==6 and all(isinstance(x,int) for x in e) for e in data['events'])
         assert data['memory']['internal_free']==4294967295 and data['connections']['last_tls_error']==-30592
         assert data['tx_timeout_s']==600
         assert set(data)=={'version','device_id','firmware','uptime_ms','memory','connections','rf_config',
-                           'tx_timeout_s','tx_audio','event_sequence','events'}
+                           'tx_timeout_s','tx_audio','bridge_echo_last','event_sequence','events'}
         audio = data['tx_audio']
         assert audio['sdr']=={'token':47,'received':1760,'rejected':0,'routed':1760,'pending':0,
                               'rf_submitted':1760,'net_submitted':320,'rf_abandoned':0,'net_abandoned':1440,

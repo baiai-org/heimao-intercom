@@ -9,6 +9,7 @@
 
 #include "ptt.h"
 #include "rx_guard.h"
+#include "voice.h"
 
 static const char *TAG = "br_echo";
 
@@ -32,8 +33,10 @@ static SemaphoreHandle_t s_save_lock;
 static uint8_t s_mode;
 static bool s_active;
 static bridge_echo_state_t s_state;
-static uint32_t s_armed_dur_ms;
 static int64_t s_deadline_us;
+static uint32_t s_voice_generation;
+static bridge_echo_event_t s_last;
+static void (*s_wake)(void);
 
 static bool valid_cfg(const bridge_echo_config_t *c)
 {
@@ -62,148 +65,183 @@ void bridge_echo_init(void)
     }
 }
 
-void bridge_echo_cancel(void)
+void bridge_echo_set_wake(void (*wake)(void))
 {
-    bool was_keyed = false;
-    ptt_control_lock();
     portENTER_CRITICAL(&s_mux);
-    if (s_state == BRIDGE_ECHO_KEYED) {
-        was_keyed = true;
+    s_wake = wake;
+    portEXIT_CRITICAL(&s_mux);
+}
+
+int64_t bridge_echo_deadline_us(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    const int64_t deadline = s_deadline_us;
+    portEXIT_CRITICAL(&s_mux);
+    return deadline;
+}
+
+/* Synchronize with the actual PTT transition, including watchdog release and
+ * ownership preemption. The caller holds PTT control and the echo state lock. */
+static void sync_release_locked(const ptt_echo_timing_t *timing, int64_t now)
+{
+    if (s_state == BRIDGE_ECHO_KEYED && !timing->deadline_us) {
+        s_last.rf_off_us = timing->released_us;
+        s_last.reason = timing->preempted ? BRIDGE_ECHO_EVENT_VOICE_BUSY : BRIDGE_ECHO_EVENT_COMPLETED;
+        s_state = timing->settle_until_us > now ? BRIDGE_ECHO_SETTLE : BRIDGE_ECHO_IDLE;
+        s_deadline_us = s_state == BRIDGE_ECHO_SETTLE ? timing->settle_until_us : 0;
     }
-    if (s_state == BRIDGE_ECHO_WAITING || s_state == BRIDGE_ECHO_KEYED) {
-        s_state = was_keyed ? BRIDGE_ECHO_SETTLE : BRIDGE_ECHO_IDLE;
-        s_deadline_us = was_keyed ? esp_timer_get_time() + (int64_t)BRIDGE_ECHO_SETTLE_MS * 1000 : 0;
-        s_armed_dur_ms = 0;
+    if (s_state == BRIDGE_ECHO_SETTLE && now >= s_deadline_us) {
+        s_state = BRIDGE_ECHO_IDLE;
+        s_deadline_us = 0;
+    }
+}
+
+/* PTT control stays locked for the state change and any pad operation.
+ * Never unkey another owner if it got there before the cancel. */
+static void cancel_locked(bridge_echo_event_reason_t reason)
+{
+    ptt_echo_timing_t timing = ptt_echo_timing();
+    portENTER_CRITICAL(&s_mux);
+    sync_release_locked(&timing, esp_timer_get_time());
+    const bool keyed = s_state == BRIDGE_ECHO_KEYED;
+    if (s_state == BRIDGE_ECHO_WAITING) {
+        s_last.reason = reason;
+        s_state = BRIDGE_ECHO_IDLE;
+        s_deadline_us = 0;
     }
     portEXIT_CRITICAL(&s_mux);
-    if (was_keyed) {
+
+    if (keyed) {
         (void)ptt_echo_key(false, 0);
+        timing = ptt_echo_timing();
+        portENTER_CRITICAL(&s_mux);
+        sync_release_locked(&timing, esp_timer_get_time());
+        s_last.reason = reason;
+        portEXIT_CRITICAL(&s_mux);
     }
+}
+
+void bridge_echo_cancel(void)
+{
+    ptt_control_lock();
+    cancel_locked(voice_rf_carrier_present() ? BRIDGE_ECHO_EVENT_RF_CARRIER : BRIDGE_ECHO_EVENT_CANCELLED);
     ptt_control_unlock();
 }
 
 void bridge_echo_context(uint8_t mode, bool active)
 {
     active = active && (mode == 1 || mode == 2);
-    bool was_keyed = false;
     ptt_control_lock();
     portENTER_CRITICAL(&s_mux);
-    if (s_mode != mode || s_active != active) {
-        was_keyed = (s_state == BRIDGE_ECHO_KEYED);
+    const bool changed = s_mode != mode || s_active != active;
+    portEXIT_CRITICAL(&s_mux);
+    if (changed) {
+        cancel_locked(BRIDGE_ECHO_EVENT_CONTEXT_CHANGED);
+        portENTER_CRITICAL(&s_mux);
+        s_mode = mode;
+        s_active = active;
         s_state = BRIDGE_ECHO_IDLE;
         s_deadline_us = 0;
-        s_armed_dur_ms = 0;
-    }
-    s_mode = mode;
-    s_active = active;
-    portEXIT_CRITICAL(&s_mux);
-    if (was_keyed) {
-        (void)ptt_echo_key(false, 0);
+        portEXIT_CRITICAL(&s_mux);
     }
     ptt_control_unlock();
 }
 
-void bridge_echo_on_rx_end(uint8_t mode, uint32_t rx_ms, const char *end_reason)
+void bridge_echo_on_rx_end(uint8_t mode, uint32_t rx_ms, const char *end_reason,
+                           int64_t cos_off_us, uint32_t voice_generation, uint8_t cos_guard_outputs)
 {
-    if ((mode != 1 && mode != 2) || !end_reason || strcmp(end_reason, "cos") != 0) {
-        return;
+    if ((mode != 1 && mode != 2) || !end_reason || cos_off_us <= 0) { return; }
+    const int64_t end_us = esp_timer_get_time();
+    ptt_control_lock();
+    const ptt_echo_timing_t timing = ptt_echo_timing();
+    bridge_echo_event_reason_t reason = BRIDGE_ECHO_EVENT_WAITING;
+    if (strcmp(end_reason, "cos") != 0) {
+        reason = BRIDGE_ECHO_EVENT_RX_ABORTED;
+    } else if (rx_ms < BRIDGE_ECHO_MIN_RX_MS) {
+        reason = BRIDGE_ECHO_EVENT_SHORT_RX;
+    } else if (cos_guard_outputs || rx_guard_blocked() != 0) {
+        /* A valid RF->NET over can close under an APP/speaker-only guard.
+         * Never replay that return just because the guard expired in the tail. */
+        reason = BRIDGE_ECHO_EVENT_RX_GUARD;
+    } else if (ptt_voice_generation(NULL, NULL) != voice_generation || ptt_owner() != PTT_OWNER_NONE ||
+               ptt_maintenance_blocked() || voice_network_busy()) {
+        reason = BRIDGE_ECHO_EVENT_VOICE_BUSY;
+    } else if (voice_rf_carrier_present()) {
+        reason = BRIDGE_ECHO_EVENT_RF_CARRIER;
     }
-    if (rx_ms < BRIDGE_ECHO_MIN_RX_MS) {
-        return;
-    }
-    if (rx_guard_blocked() != 0 || ptt_owner() != PTT_OWNER_NONE || ptt_maintenance_blocked()) {
-        return;
-    }
-    const int64_t now = esp_timer_get_time();
+
+    void (*wake)(void) = NULL;
     portENTER_CRITICAL(&s_mux);
-    if (s_active && s_mode == mode) {
-        if (s_state == BRIDGE_ECHO_SETTLE && now >= s_deadline_us) {
-            s_state = BRIDGE_ECHO_IDLE;
-            s_deadline_us = 0;
-        }
+    sync_release_locked(&timing, end_us);
+    if (s_state == BRIDGE_ECHO_IDLE && s_active && s_mode == mode && s_cfg.mode[mode - 1].enabled) {
         const bridge_echo_config_t *c = &s_cfg.mode[mode - 1];
-        if (s_state == BRIDGE_ECHO_IDLE && c->enabled) {
+        const int64_t cos_deadline = cos_off_us + (int64_t)c->delay_ms * 1000;
+        s_last = (bridge_echo_event_t){
+            .mode = mode, .delay_ms = c->delay_ms, .duration_ms = c->duration_ms,
+            .cos_off_us = cos_off_us, .rfnet_end_us = end_us, .reason = reason,
+        };
+        if (reason == BRIDGE_ECHO_EVENT_WAITING) {
+            /* Drain and enqueue the whole network tail before any RF return,
+             * while counting its time toward the configured delay. */
             s_state = BRIDGE_ECHO_WAITING;
-            s_deadline_us = now + (int64_t)c->delay_ms * 1000;
-            s_armed_dur_ms = c->duration_ms;
+            s_deadline_us = cos_deadline > end_us ? cos_deadline : end_us;
+            s_last.target_us = s_deadline_us;
+            s_voice_generation = voice_generation;
+            wake = s_wake;
         }
     }
     portEXIT_CRITICAL(&s_mux);
+    ptt_control_unlock();
+    if (wake) { wake(); }
 }
 
 void bridge_echo_tick(void)
 {
-    /* Pair the state decision with its pad operation under PTT ownership.
-     * Cancel, mode changes and disable use the same lock order: PTT, then
-     * the short echo-state spinlock. No PTT operation runs inside the spinlock. */
+    /* Order: PTT control -> short echo state lock. No GPIO/audio/NVS under
+     * the spinlock, and no bridge/monitor mutex acquisition under PTT. */
     ptt_control_lock();
     const int64_t now = esp_timer_get_time();
-    bool start_key = false;
-    bool stop_key = false;
-    uint32_t dur_ms = 0;
-
+    const ptt_echo_timing_t timing = ptt_echo_timing();
+    const uint32_t voice_generation = ptt_voice_generation(NULL, NULL);
+    uint32_t duration_ms = 0;
     portENTER_CRITICAL(&s_mux);
-    switch (s_state) {
-    case BRIDGE_ECHO_IDLE:
-        break;
-    case BRIDGE_ECHO_WAITING:
-        if (!s_active || !s_cfg.mode[s_mode - 1].enabled) {
+    sync_release_locked(&timing, now);
+    if (s_state == BRIDGE_ECHO_WAITING) {
+        if (s_voice_generation != voice_generation) {
+            s_last.reason = BRIDGE_ECHO_EVENT_VOICE_BUSY;
             s_state = BRIDGE_ECHO_IDLE;
             s_deadline_us = 0;
-            s_armed_dur_ms = 0;
         } else if (now >= s_deadline_us) {
-            start_key = true;
-            dur_ms = s_armed_dur_ms;
-            s_state = BRIDGE_ECHO_KEYED;
-            s_deadline_us = now + (int64_t)dur_ms * 1000;
+            duration_ms = s_last.duration_ms;
         }
-        break;
-    case BRIDGE_ECHO_KEYED:
-        if (!s_active || !s_cfg.mode[s_mode - 1].enabled || now >= s_deadline_us) {
-            stop_key = true;
-            s_state = BRIDGE_ECHO_SETTLE;
-            s_deadline_us = now + (int64_t)BRIDGE_ECHO_SETTLE_MS * 1000;
-            s_armed_dur_ms = 0;
-        }
-        break;
-    case BRIDGE_ECHO_SETTLE:
-        if (now >= s_deadline_us) {
-            s_state = BRIDGE_ECHO_IDLE;
-            s_deadline_us = 0;
-        }
-        break;
     }
     portEXIT_CRITICAL(&s_mux);
 
-    if (start_key) {
-        if (rx_guard_blocked() != 0 || !ptt_echo_key(true, dur_ms)) {
-            portENTER_CRITICAL(&s_mux);
-            if (s_state == BRIDGE_ECHO_KEYED) {
-                s_state = BRIDGE_ECHO_IDLE;
-                s_deadline_us = 0;
-                s_armed_dur_ms = 0;
-            }
-            portEXIT_CRITICAL(&s_mux);
-            start_key = false;
+    if (duration_ms) {
+        bridge_echo_event_reason_t reason;
+        if (rx_guard_blocked() != 0) {
+            reason = BRIDGE_ECHO_EVENT_RX_GUARD;
+        } else if (voice_rf_carrier_present()) {
+            reason = BRIDGE_ECHO_EVENT_RF_CARRIER;
+        } else if (voice_network_busy() || !ptt_echo_key(true, duration_ms)) {
+            reason = BRIDGE_ECHO_EVENT_VOICE_BUSY;
+        } else {
+            reason = BRIDGE_ECHO_EVENT_KEYED;
         }
-    } else if (stop_key) {
-        (void)ptt_echo_key(false, 0);
-    } else if (bridge_echo_keyed() && !ptt_echo_keyed()) {
-        /* Preempted by a higher-priority TX owner (NETWORK/TALK/SDR) or watchdog. */
+        const ptt_echo_timing_t keyed = ptt_echo_timing();
         portENTER_CRITICAL(&s_mux);
-        if (s_state == BRIDGE_ECHO_KEYED) {
+        s_last.reason = reason;
+        if (reason == BRIDGE_ECHO_EVENT_KEYED) {
+            s_state = BRIDGE_ECHO_KEYED;
+            s_last.rf_on_us = keyed.keyed_us;
+            s_deadline_us = keyed.deadline_us;
+        } else {
             s_state = BRIDGE_ECHO_IDLE;
             s_deadline_us = 0;
-            s_armed_dur_ms = 0;
         }
         portEXIT_CRITICAL(&s_mux);
     }
     ptt_control_unlock();
-    if (start_key) {
-        ESP_LOGI(TAG, "pseudo-echo keyed (%lu ms)", (unsigned long)dur_ms);
-    } else if (stop_key) {
-        ESP_LOGI(TAG, "pseudo-echo released (settle %u ms)", (unsigned)BRIDGE_ECHO_SETTLE_MS);
-    }
 }
 
 bool bridge_echo_waiting(void)
@@ -216,19 +254,20 @@ bool bridge_echo_waiting(void)
 
 bool bridge_echo_keyed(void)
 {
-    portENTER_CRITICAL(&s_mux);
-    const bool k = (s_state == BRIDGE_ECHO_KEYED);
-    portEXIT_CRITICAL(&s_mux);
-    return k;
+    return ptt_echo_keyed();
 }
 
 bool bridge_echo_settling(void)
 {
+    ptt_control_lock();
+    const ptt_echo_timing_t timing = ptt_echo_timing();
     const int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_mux);
-    const bool s = (s_state == BRIDGE_ECHO_SETTLE && now < s_deadline_us);
+    const bool settling = (s_state == BRIDGE_ECHO_KEYED || s_state == BRIDGE_ECHO_SETTLE) &&
+                          now < timing.settle_until_us;
     portEXIT_CRITICAL(&s_mux);
-    return s;
+    ptt_control_unlock();
+    return settling;
 }
 
 const char *bridge_echo_state_name(bridge_echo_state_t state)
@@ -241,11 +280,32 @@ const char *bridge_echo_state_name(bridge_echo_state_t state)
     }
 }
 
+const char *bridge_echo_event_reason_name(bridge_echo_event_reason_t reason)
+{
+    switch (reason) {
+    case BRIDGE_ECHO_EVENT_WAITING: return "waiting";
+    case BRIDGE_ECHO_EVENT_KEYED: return "keyed";
+    case BRIDGE_ECHO_EVENT_COMPLETED: return "completed";
+    case BRIDGE_ECHO_EVENT_RX_GUARD: return "rx_guard";
+    case BRIDGE_ECHO_EVENT_VOICE_BUSY: return "voice_busy";
+    case BRIDGE_ECHO_EVENT_RF_CARRIER: return "rf_carrier";
+    case BRIDGE_ECHO_EVENT_CONTEXT_CHANGED: return "context_changed";
+    case BRIDGE_ECHO_EVENT_DISABLED: return "disabled";
+    case BRIDGE_ECHO_EVENT_CANCELLED: return "cancelled";
+    case BRIDGE_ECHO_EVENT_SHORT_RX: return "short_rx";
+    case BRIDGE_ECHO_EVENT_RX_ABORTED: return "rx_aborted";
+    default: return "none";
+    }
+}
+
 void bridge_echo_status(bridge_echo_status_t *out)
 {
     if (!out) { return; }
+    ptt_control_lock();
+    const ptt_echo_timing_t timing = ptt_echo_timing();
     const int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_mux);
+    sync_release_locked(&timing, now);
     out->p2p = s_cfg.mode[0];
     out->relay = s_cfg.mode[1];
     bridge_echo_state_t st = s_state;
@@ -259,10 +319,12 @@ void bridge_echo_status(bridge_echo_status_t *out)
     }
     out->state = st;
     out->remaining_ms = rem;
+    out->last = s_last;
     portEXIT_CRITICAL(&s_mux);
+    ptt_control_unlock();
 }
 
-esp_err_t bridge_echo_configure(uint8_t mode, const char *value)
+esp_err_t bridge_echo_configure_readback(uint8_t mode, const char *value, bridge_echo_config_t *committed)
 {
     if ((mode != 1 && mode != 2) || !value || !s_save_lock) { return ESP_ERR_INVALID_ARG; }
     uint32_t fields[3] = {0};
@@ -300,25 +362,21 @@ esp_err_t bridge_echo_configure(uint8_t mode, const char *value)
         nvs_close(h);
     }
     if (err == ESP_OK) {
-        bool need_unkey = false;
         /* Keep flash writes outside the PTT transaction. */
         ptt_control_lock();
         portENTER_CRITICAL(&s_mux);
         s_cfg = cfg;
-        if (mode == s_mode && !next.enabled) {
-            need_unkey = (s_state == BRIDGE_ECHO_KEYED);
-            if (s_state == BRIDGE_ECHO_WAITING || s_state == BRIDGE_ECHO_KEYED) {
-                s_state = need_unkey ? BRIDGE_ECHO_SETTLE : BRIDGE_ECHO_IDLE;
-                s_deadline_us = need_unkey ? esp_timer_get_time() + (int64_t)BRIDGE_ECHO_SETTLE_MS * 1000 : 0;
-                s_armed_dur_ms = 0;
-            }
-        }
+        const bool disabled = mode == s_mode && !next.enabled;
         portEXIT_CRITICAL(&s_mux);
-        if (need_unkey) {
-            (void)ptt_echo_key(false, 0);
-        }
+        if (disabled) { cancel_locked(BRIDGE_ECHO_EVENT_DISABLED); }
         ptt_control_unlock();
+        if (committed) { *committed = next; }
     }
     xSemaphoreGive(s_save_lock);
     return err;
+}
+
+esp_err_t bridge_echo_configure(uint8_t mode, const char *value)
+{
+    return bridge_echo_configure_readback(mode, value, NULL);
 }

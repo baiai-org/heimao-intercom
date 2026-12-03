@@ -31,6 +31,7 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_SIZE 4
 #define ESP_ERR_NVS_NOT_FOUND 5
 #define ESP_ERR_TIMEOUT 6
+#define ESP_ERR_INVALID_RESPONSE 7
 #define ESP_LOGI(tag, ...) ((void)(tag))
 #define ESP_LOGW(tag, ...) ((void)(tag))
 #define ESP_LOGE(tag, ...) ((void)(tag))
@@ -410,23 +411,69 @@ def main():
             subprocess.run([str(exe), scenario], check=True)
 
         driver = (MAIN / 'sa818.c').read_text(encoding='utf-8')
+        sample_state = driver[driver.index('#define REPLY_MAX'):driver.index('static bool s_driver_installed;')]
+        rssi = driver[driver.index('static int parse_rssi_reply'):driver.index('const sa818_state_t *sa818_state')]
         group = driver[driver.index('esp_err_t sa818_set_group('):driver.index('esp_err_t sa818_set_volume(')]
         (d / 'driver_test.c').write_text(r'''
 #include "stubs.h"
 #include "sa818.h"
 #include "sa818_freq.h"
+#include <limits.h>
+#include <ctype.h>
 static char sent[128];
+static int64_t clock_us = 1000000;
+static uint32_t rf_revision;
+static bool keyed, change_during_rssi, timeout_during_rssi;
+static const char *rssi_reply = "RSSI:052";
+int64_t esp_timer_get_time(void) { return clock_us; }
+uint32_t board_ptt_revision(bool *state) {
+    if (state) { *state = keyed; }
+    return rf_revision;
+}
 esp_err_t sa818_cmd(const char *cmd, char *reply, size_t n, int timeout) {
+    if (!strcmp(cmd, "RSSI?")) {
+        assert(timeout == 400);
+        if (change_during_rssi) { rf_revision += 2; }
+        snprintf(reply, n, "%s", rssi_reply);
+        return timeout_during_rssi ? ESP_ERR_TIMEOUT : ESP_OK;
+    }
     assert(timeout == 600); snprintf(sent, sizeof(sent), "%s", cmd);
     snprintf(reply, n, "+DMOSETGROUP:0"); return ESP_OK;
 }
-''' + group + r'''
+''' + sample_state + group + rssi + r'''
 int main(void) {
+    sa818_rssi_t sample = sa818_rssi_snapshot();
+    assert(!sample.valid && sample.raw == -1 && sample.age_ms == -1);
+    assert(sa818_read_rssi(NULL) == ESP_OK);
+    sample = sa818_rssi_snapshot();
+    assert(sample.valid && sample.raw == 52 && sample.dbm == -90 && sample.age_ms == 0);
+    clock_us += 1501000;
+    assert(!sa818_rssi_snapshot().valid && sa818_rssi_snapshot().raw == 52);
+    assert(sa818_read_rssi(NULL) == ESP_OK && sa818_rssi_snapshot().valid);
+    timeout_during_rssi = true; clock_us += 400000;
+    assert(sa818_read_rssi(NULL) == ESP_ERR_TIMEOUT && !sa818_rssi_snapshot().valid);
+    assert(sa818_rssi_snapshot().raw == 52 && sa818_rssi_snapshot().age_ms == 400);
+    timeout_during_rssi = false;
+    rssi_reply = "+RSSI=000"; clock_us += 1000;
+    assert(sa818_read_rssi(NULL) == ESP_OK && sa818_rssi_snapshot().valid && sa818_rssi_snapshot().dbm == -142);
+    rssi_reply = "RSSI:-090"; clock_us += 1000;
+    assert(sa818_read_rssi(NULL) == ESP_ERR_INVALID_RESPONSE && !sa818_rssi_snapshot().valid);
+    rssi_reply = "052"; change_during_rssi = true; clock_us += 1000;
+    assert(sa818_read_rssi(NULL) == ESP_OK && !sa818_rssi_snapshot().valid);
+    change_during_rssi = false; clock_us += 1000;
+    assert(sa818_read_rssi(NULL) == ESP_OK && sa818_rssi_snapshot().valid);
+    ++rf_revision; keyed = true;
+    assert(!sa818_rssi_snapshot().valid);
+    ++rf_revision; keyed = false;
+    assert(!sa818_rssi_snapshot().valid);
+    assert(sa818_read_rssi(NULL) == ESP_OK && sa818_rssi_snapshot().valid);
+
     sa818_profile_t p = {.tx_mhz=144.8000f,.rx_mhz=144.7525f,.squelch=3};
     strcpy(p.tx_ctcss,"0008"); strcpy(p.rx_ctcss,"0008");
     char reply[96];
     assert(sa818_set_group(&p,reply,sizeof(reply))==ESP_OK);
     assert(!strcmp(sent,"AT+DMOSETGROUP=0,144.8000,144.7525,0008,3,0008"));
+    assert(!sa818_rssi_snapshot().valid && sa818_rssi_snapshot().age_ms == -1);
     p.bandwidth=1;p.tx_mhz=438.5025f;p.rx_mhz=438.5125f;
     assert(sa818_set_group(&p,reply,sizeof(reply))==ESP_OK);
     assert(!strcmp(sent,"AT+DMOSETGROUP=1,438.5025,438.5125,0008,3,0008"));

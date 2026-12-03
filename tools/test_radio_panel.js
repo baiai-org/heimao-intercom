@@ -94,6 +94,10 @@ assert.equal(context.formatRfDbm(15, false), '-122 dBm');
 assert.equal(context.formatRfDbm(102, false), '-35 dBm');
 assert.equal(context.formatRfDbm(50, true), 'TX');
 assert.equal(context.formatRfDbm(-1, false), '-- dBm');
+assert.equal(context.formatRfDbm(52, false, -90), '-90 dBm');
+assert.equal(context.formatRfDbm(52, false, null), '-- dBm');
+assert.equal(context.formatRfDbm(null, false), '-- dBm');
+assert.equal(context.formatRfDbm(52, true, -90), 'TX');
 // Capability negotiation keeps old firmware at 12.5 kHz. Only the requested
 // 1/2.5/5 kHz fine-step buttons are present; 6.25 kHz is rejected.
 assert.equal(steps.find(b=>b.dataset.fstep==='0.00625'),undefined);

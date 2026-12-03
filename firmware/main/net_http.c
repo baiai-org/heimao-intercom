@@ -1366,18 +1366,19 @@ static esp_err_t h_live(httpd_req_t *req)
 {
     voice_stats_t vs;
     voice_get_stats(&vs);
-    const sa818_state_t *st = sa818_state();
+    char rssi[RADIO_RSSI_JSON_SIZE];
+    radio_rssi_json(rssi, sizeof(rssi), ptt_is_transmitting());
     const uint32_t token = ptt_owner_token();
     const int64_t talk_left = ptt_speech_deadline_us(PTT_OWNER_TALK, token) - esp_timer_get_time();
     char buf[480];
     snprintf(buf, sizeof(buf),
-             "{\"peak\":%d,\"rssi\":%d,\"sql\":%s,\"mod_sq\":%s,"
+             "{\"peak\":%d,%s,\"sql\":%s,\"mod_sq\":%s,"
              "\"ptt\":\"%s\",\"mode\":\"%s\",\"ic_mode\":%d,\"net_ready\":%s,"
              "\"rf_tx\":%s,\"rf_key\":%s,\"vsmp\":%u,\"ipk\":%d,\"opk\":%d,\"bgtx\":%d,"
              "\"bias\":%d,\"base\":%d,\"bpk\":%d,\"sqgpio\":%d,"
              "\"talk_left_ms\":%ld,\"talk_limit_tx\":%lu,\"boot_id\":\"%s\"}",
              voice_get_squelch_peak(),
-             st ? st->rssi : -1,
+             rssi,
              voice_squelch_open() ? "true" : "false",
              vs.mod_sq ? "true" : "false",
              ptt_state_name(), voice_mode_name(),
@@ -1571,6 +1572,31 @@ static int http_clients(httpd_handle_t server)
     return httpd_get_client_list(server, &n, fds) == ESP_OK ? (int)n : -1;
 }
 
+enum { BRIDGE_ECHO_EVENT_JSON_SIZE = 352 };
+
+static void bridge_echo_event_json(char *buf, size_t n, const bridge_echo_event_t *event)
+{
+    if (event->reason == BRIDGE_ECHO_EVENT_NONE) {
+        snprintf(buf, n, "null");
+        return;
+    }
+    char delay[24] = "null", duration[24] = "null";
+    if (event->cos_off_us > 0 && event->rf_on_us >= event->cos_off_us) {
+        snprintf(delay, sizeof(delay), "%" PRId64, (event->rf_on_us - event->cos_off_us) / 1000);
+    }
+    if (event->rf_on_us > 0 && event->rf_off_us >= event->rf_on_us) {
+        snprintf(duration, sizeof(duration), "%" PRId64, (event->rf_off_us - event->rf_on_us) / 1000);
+    }
+    snprintf(buf, n,
+        "{\"mode\":%u,\"reason\":\"%s\",\"delay_ms\":%" PRIu32 ",\"dur_ms\":%" PRIu32
+        ",\"cos_off_us\":%" PRId64 ",\"rfnet_end_us\":%" PRId64 ",\"target_us\":%" PRId64
+        ",\"rf_on_us\":%" PRId64 ",\"rf_off_us\":%" PRId64
+        ",\"actual_delay_ms\":%s,\"actual_duration_ms\":%s}",
+        (unsigned)event->mode, bridge_echo_event_reason_name(event->reason),
+        event->delay_ms, event->duration_ms, event->cos_off_us, event->rfnet_end_us,
+        event->target_us, event->rf_on_us, event->rf_off_us, delay, duration);
+}
+
 static esp_err_t h_diagnostics(httpd_req_t *req)
 {
     enum { CAPACITY = 64, JSON_CAPACITY = 12288 };
@@ -1591,6 +1617,10 @@ static esp_err_t h_diagnostics(httpd_req_t *req)
     voice_sdr_playout(&sdr_rf);
     bridge_rx_stats(&bridge_audio);
     netcom_tx_audio_stats(&network_audio);
+    bridge_echo_status_t echo;
+    bridge_echo_status(&echo);
+    char echo_event[BRIDGE_ECHO_EVENT_JSON_SIZE];
+    bridge_echo_event_json(echo_event, sizeof(echo_event), &echo.last);
     size_t used = (size_t)snprintf(buf, JSON_CAPACITY,
         "{\"version\":1,\"device_id\":\"%s\",\"firmware\":\"%s\",\"uptime_ms\":%" PRIu32 ","
         "\"memory\":{\"internal_free\":%u,\"internal_min\":%u,\"internal_largest\":%u,\"psram_free\":%u,"
@@ -1603,7 +1633,7 @@ static esp_err_t h_diagnostics(httpd_req_t *req)
         "\"sdr_rf\":{\"token\":%u,\"written\":%u,\"write_errors\":%u,\"underruns\":%u,\"resumes\":%u,\"last_resume_us\":%lld},"
         "\"bridge\":{\"over\":%u,\"captured\":%u,\"submitted\":%u,\"rejected\":%u,\"end_reason\":\"%s\"},"
         "\"network\":{\"mode\":%u,\"accepted\":%u,\"rejected\":%u,\"expired_frames\":%u,\"encode_errors\":%u,\"send_errors\":%u}},"
-        "\"event_sequence\":%" PRIu32 ",\"events\":[",
+        "\"bridge_echo_last\":%s,\"event_sequence\":%" PRIu32 ",\"events\":[",
         device_identity_id(), esp_app_get_description()->version, (uint32_t)(esp_timer_get_time()/1000),
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
@@ -1623,7 +1653,7 @@ static esp_err_t h_diagnostics(httpd_req_t *req)
         (unsigned)bridge_audio.rejected_samples, bridge_audio.end_reason ? bridge_audio.end_reason : "none",
         (unsigned)netcom_mode(), (unsigned)network_audio.accepted_samples,
         (unsigned)network_audio.rejected_samples, (unsigned)network_audio.expired_frames,
-        (unsigned)network_audio.encode_errors, (unsigned)network_audio.send_errors, sequence);
+        (unsigned)network_audio.encode_errors, (unsigned)network_audio.send_errors, echo_event, sequence);
     for (size_t i = 0; i < n && used < JSON_CAPACITY; ++i) {
         const ptt_trace_event_t *event = &events[i];
         const int written = snprintf(buf + used, JSON_CAPACITY - used,
@@ -1728,7 +1758,8 @@ static esp_err_t h_status(httpd_req_t *req)
      * every 3 s poll inside the single-threaded HTTPS task. */
     const int cvol = audio_codec_cached_volume();
 
-    const sa818_state_t *st = sa818_state();
+    char rssi[RADIO_RSSI_JSON_SIZE];
+    radio_rssi_json(rssi, sizeof(rssi), ptt_is_transmitting());
 
     uint32_t ix_tx = 0, ix_rx = 0;
     int ix_peers = 0;
@@ -1747,6 +1778,8 @@ static esp_err_t h_status(httpd_req_t *req)
     rx_guard_status(&rg);
     bridge_echo_status_t be;
     bridge_echo_status(&be);
+    char echo_event[BRIDGE_ECHO_EVENT_JSON_SIZE];
+    bridge_echo_event_json(echo_event, sizeof(echo_event), &be.last);
     const int tail_mode = netcom_mode();
     tail_status_t tail;
     char tail_info[176];
@@ -1814,7 +1847,7 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"state\":\"%s\",\"rssi\":%d,"
         "\"disc\":%u,\"disc_reason\":%d,\"disc_age_s\":%lld,"
         "\"ap\":%s,\"ap_ip\":\"%s\",\"ap_ssid\":\"%s\",\"host\":\"%s\",\"mdns_host\":\"%s\",\"mdns_state\":\"%s\"},"
-        "\"mode\":\"%s\",\"ptt\":\"%s\",\"rssi\":%d,\"peak\":%d,"
+        "\"mode\":\"%s\",\"ptt\":\"%s\",%s,\"peak\":%d,"
         "\"sql_open\":%s,\"mod_sq\":%s,"
         "\"eq_spk\":[%d,%d,%d,%d,%d,%d],\"eq_mic\":[%d,%d,%d,%d,%d,%d],"
         "\"clip\":%u,\"ovf\":%u,\"underruns\":%u,"
@@ -1846,7 +1879,7 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"bridge_echo\":{\"version\":1,"
         "\"p2p\":{\"en\":%u,\"delay_ms\":%lu,\"dur_ms\":%lu},"
         "\"relay\":{\"en\":%u,\"delay_ms\":%lu,\"dur_ms\":%lu},"
-        "\"state\":\"%s\",\"remaining_ms\":%lu},"
+        "\"state\":\"%s\",\"remaining_ms\":%lu,\"last\":%s},"
         "\"tail\":%s",
         device_identity_id(), esc_name, (unsigned long)name.revision,
         app->version, app->date, app->time, app_sha,
@@ -1861,7 +1894,7 @@ static esp_err_t h_status(httpd_req_t *req)
         net_wifi_ap_ip(), esc_ap_ssid,
         esc_host, esc_mdns_host, net_wifi_mdns_state_name(panel.mdns_state),
         voice_mode_name(), ptt_state_name(),
-        st ? st->rssi : -1,
+        rssi,
         voice_get_squelch_peak(),
         voice_squelch_open() ? "true" : "false",
         vs.mod_sq ? "true" : "false",
@@ -1916,7 +1949,7 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned)rg.last.first_net_ms, (unsigned)rg.last.first_sdr_ms, (unsigned)rg.last.first_speaker_ms,
         (unsigned)be.p2p.enabled, (unsigned long)be.p2p.delay_ms, (unsigned long)be.p2p.duration_ms,
         (unsigned)be.relay.enabled, (unsigned long)be.relay.delay_ms, (unsigned long)be.relay.duration_ms,
-        bridge_echo_state_name(be.state), (unsigned long)be.remaining_ms,
+        bridge_echo_state_name(be.state), (unsigned long)be.remaining_ms, echo_event,
         tail_info);
 
     /* v0.4 front panel: the four remappable key actions plus the live LED and
@@ -2484,12 +2517,18 @@ static esp_err_t h_set(httpd_req_t *req)
         return send_json(req, result);
     } else if (!strcmp(key, "bridge_echo_p2p") || !strcmp(key, "bridge_echo_relay")) {
         const uint8_t mode = !strcmp(key, "bridge_echo_p2p") ? 1 : 2;
-        const esp_err_t err = bridge_echo_configure(mode, val);
+        bridge_echo_config_t committed;
+        const esp_err_t err = bridge_echo_configure_readback(mode, val, &committed);
         if (err != ESP_OK) {
             return send_result(req, false, err == ESP_ERR_INVALID_ARG ?
                 "bridge_echo: enabled(0/1),delay_ms(1..5000),duration_ms(1..5000)" :
                 "bridge_echo: could not save settings");
         }
+        char result[128];
+        snprintf(result, sizeof(result),
+                 "{\"ok\":true,\"bridge_echo_config\":{\"mode\":%u,\"en\":%u,\"delay_ms\":%" PRIu32 ",\"dur_ms\":%" PRIu32 "}}",
+                 (unsigned)mode, (unsigned)committed.enabled, committed.delay_ms, committed.duration_ms);
+        return send_json(req, result);
     } else if (!strcmp(key, "bridge_en")) {
         /* Analog <-> network bridge: forward the RF receive audio into the
          * room and re-transmit the room audio on the air (P2P / relay only). */

@@ -62,6 +62,16 @@ esp_err_t sa818_set_filter(int pre_deemph, int highpass, int lowpass,
                            char *reply, size_t reply_len);
 esp_err_t sa818_read_rssi(int *rssi_out);
 
+typedef struct {
+    int raw;
+    int age_ms;           /* -1 before an RX sample is available */
+    int dbm;
+    bool valid;
+} sa818_rssi_t;
+
+/* Snapshot for telemetry. Invalid samples retain legacy raw for diagnostics. */
+sa818_rssi_t sa818_rssi_snapshot(void);
+
 /* Current state (never NULL after sa818_bringup). */
 const sa818_state_t *sa818_state(void);
 
