@@ -16,7 +16,7 @@ internal data class GainSpec(
 )
 
 internal object RadioUiRules {
-    const val RF_RSSI_DBM_OFFSET = -137
+    private const val LEGACY_RF_RSSI_DBM_OFFSET = -137
 
     private val gainSpecs = mapOf(
         "txgain" to GainSpec(1, 255, -24, 24, false),
@@ -68,20 +68,26 @@ internal object RadioUiRules {
         return true to num.roundToInt().coerceIn(spec.minDb, spec.maxDb)
     }
 
-    fun effectiveRssi(connected: Boolean, activity: RadioActivitySample?, live: JSONObject, status: JSONObject): Int? {
+    fun effectiveRfSignal(
+        connected: Boolean,
+        activity: RadioActivityState,
+        http: TimedRfSignal?,
+    ): TimedRfSignal? {
         if (!connected) return null
-        val candidates = listOf(
-            activity?.rssi,
-            (live.opt("rssi") as? Number)?.toInt(),
-            (status.opt("rssi") as? Number)?.toInt(),
-        )
-        return candidates.firstOrNull { it != null && it >= 0 }
+        // HTTP activity, WebSocket and PTT acknowledgements share the board's sample order.
+        // Once they supply an RF reading, keep even an unavailable one authoritative.
+        val sample = activity.sample?.rfSignal
+        if (sample != null && (sample.hasBoardDbm || (sample.rssi ?: -1) >= 0)) {
+            return TimedRfSignal(sample, activity.receivedAt)
+        }
+        return http
     }
 
-    fun formatRfDbm(rssi: Int?, transmitting: Boolean): String {
+    fun formatRfDbm(signal: RfSignalSample?, transmitting: Boolean): String {
         if (transmitting) return "TX"
-        if (rssi == null || rssi < 0) return "-- dBm"
-        return "${rssi + RF_RSSI_DBM_OFFSET} dBm"
+        val dbm = if (signal?.hasBoardDbm == true) signal.boardDbm
+            else signal?.rssi?.takeIf { it >= 0 }?.plus(LEGACY_RF_RSSI_DBM_OFFSET)
+        return dbm?.let { "≈ $it dBm" } ?: "-- dBm"
     }
 
     fun rfMeterFraction(rssi: Int?, transmitting: Boolean): Float {

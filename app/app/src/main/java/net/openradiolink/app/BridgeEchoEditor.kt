@@ -14,6 +14,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private const val BRIDGE_ECHO_GUARD_NOTE =
+    "接收保护期间伪回波让行，本次跳过后不补发。伪回波释放只进入自身消抖，不启动接收保护。"
+
 @Composable internal fun BridgeEchoEditor(manager: DeviceManager, p: DeviceProfile, s: SessionView, mode: Int) {
     val config = BridgeEchoRules.read(s.status, mode)
     val rxGuardConfig = RxGuardRules.read(s.status, mode)
@@ -28,6 +31,7 @@ import kotlinx.coroutines.withContext
             val remaining = be?.optInt("remaining_ms", 0) ?: 0
             val active = s.status.value("intercom.mode").toIntOrNull() == mode
             val bridgeReady = s.status.value("bridge.active") == "1"
+            val guardActive = active && (s.status.optJSONObject("rx_guard")?.optInt("blocked") ?: 0) != 0
             val live = active && state.isNotBlank() && state != "idle"
             val stateLabel = when (state) {
                 "waiting" -> "等待发回波"
@@ -36,12 +40,16 @@ import kotlinx.coroutines.withContext
                 else -> state
             }
             val statusText = when {
-                live -> "$stateLabel" + if (remaining > 0) " · ${remaining} ms" else ""
                 !config.enabled -> "已关闭"
+                guardActive -> "接收保护中 · 伪回波暂停"
+                live -> "$stateLabel" + if (remaining > 0) " · ${remaining} ms" else ""
                 !active || !bridgeReady -> "已启用 · 模拟桥接未就绪"
                 else -> "已启用 · 待命（延时 ${config.delayMs} ms / 时长 ${config.durationMs} ms）"
             }
-            Text(statusText, color = if (live) amber else secondary)
+            Text(statusText, color = if (config.enabled && (live || guardActive)) amber else secondary)
+            BridgeEchoRules.lastSummary(s.status, mode)?.let {
+                Text(it, color = secondary, style = MaterialTheme.typography.bodySmall)
+            }
             SettingRow(
                 "纯空白载波回波",
                 if (config.enabled) "${config.delayMs} ms / ${config.durationMs} ms" else "关闭",
@@ -52,13 +60,13 @@ import kotlinx.coroutines.withContext
             }
             if (config.enabled && rxGuardConfig?.enabled == true) {
                 Text(
-                    "提示：当前同时开启了防回波与伪回波。固件已隔离伪回波释放不误触发防回波；若桥接物理中继台建议关闭伪回波避免乒乓。",
+                    BRIDGE_ECHO_GUARD_NOTE,
                     color = amber,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
             Text(
-                "仅模拟桥接就绪时生效。收到手台信号松键后等待延时，发射纯空白载波回波；任何真实语音均立即打断回波。两种模式分别保存。",
+                "仅模拟桥接就绪时生效。公网直连和网络中继各自保存设置。",
                 color = secondary,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -144,13 +152,16 @@ import kotlinx.coroutines.withContext
                     }
                     if (enabled && rxGuardConfig?.enabled == true) {
                         Text(
-                            "注意：当前模式同时启用了“发射后接收抑制（防回波）”。固件已隔离伪回波释放不会误触发防回波，但对接物理中继台时建议关闭伪回波避免乒乓。",
+                            BRIDGE_ECHO_GUARD_NOTE,
                             color = amber,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    if (enabled) {
+                        Text("物理中继可能回送载波并重复触发伪回波。", color = amber, style = MaterialTheme.typography.bodySmall)
+                    }
                     Text(
-                        "收到有效手台模拟信号并正常松键后，等待“回波延时”再发射纯空白载波“回波时长”；发完自带 150 ms 消抖防自激，且任何网络来话、手台再讲话或本地 PTT 均会立即打断回波。",
+                        "有效手台信号松键后开始计时，语音和网络尾音收尾完成后才发回空白载波。真实通联优先，会取消本次回波。回波结束后进入独立的 150 ms 消抖。",
                         color = secondary,
                         style = MaterialTheme.typography.bodySmall,
                     )

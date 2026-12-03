@@ -87,6 +87,7 @@ data class SessionView(
     val status: JSONObject = JSONObject(),
     val live: JSONObject = JSONObject(),
     val activity: RadioActivityState = RadioActivityState(),
+    val httpRfSignal: TimedRfSignal? = null,
     val radio: JSONObject = JSONObject(),
     val channels: JSONArray = JSONArray(),
     val wifi: JSONObject = JSONObject(),

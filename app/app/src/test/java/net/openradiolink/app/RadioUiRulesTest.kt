@@ -90,19 +90,29 @@ class RadioUiRulesTest {
         assertNull(RadioUiRules.parameterError("rxnetgain", "255"))
         assertNotNull(RadioUiRules.parameterError("rxnetgain", "256"))
     }
-    @Test fun rfMeterUsesAt1846sBaselineAndTxOverride() {
-        assertEquals("-95 dBm", RadioUiRules.formatRfDbm(42, false))
-        assertEquals("TX", RadioUiRules.formatRfDbm(42, true))
+    @Test fun rfMeterUsesBoardEstimateWithLegacyFallbackAndTxOverride() {
+        val legacy = RfSignalSample.parse(JSONObject().put("rssi", 52))
+        val current = RfSignalSample.parse(JSONObject("""{"rssi":52,"rf_rx_dbm":-90,"rssi_age_ms":35}"""))
+        assertEquals("≈ -85 dBm", RadioUiRules.formatRfDbm(legacy, false))
+        assertEquals("≈ -90 dBm", RadioUiRules.formatRfDbm(current, false))
+        assertEquals("TX", RadioUiRules.formatRfDbm(current, true))
+        val unavailable = RfSignalSample.parse(JSONObject("""{"rssi":52,"rf_rx_dbm":null,"rssi_age_ms":null}"""))
+        assertEquals("-- dBm", RadioUiRules.formatRfDbm(unavailable, false))
         assertEquals("-- dBm", RadioUiRules.formatRfDbm(null, false))
-        assertEquals("-- dBm", RadioUiRules.formatRfDbm(-1, false))
         assertEquals(0.5f, RadioUiRules.rfMeterFraction(60, false), 0.001f)
         assertEquals(0f, RadioUiRules.rfMeterFraction(60, true), 0.001f)
         assertEquals(1f, RadioUiRules.rfMeterFraction(150, false), 0.001f)
+    }
 
-        val act = RadioActivitySample("1234abcd", 100, false, true, 0, true, rssi = 55)
-        assertEquals(55, RadioUiRules.effectiveRssi(true, act, JSONObject().put("rssi", 20), JSONObject().put("rssi", 10)))
-        assertEquals(20, RadioUiRules.effectiveRssi(true, null, JSONObject().put("rssi", 20), JSONObject().put("rssi", 10)))
-        assertEquals(10, RadioUiRules.effectiveRssi(true, null, JSONObject(), JSONObject().put("rssi", 10)))
-        assertNull(RadioUiRules.effectiveRssi(false, act, JSONObject().put("rssi", 20), JSONObject().put("rssi", 10)))
+    @Test fun boardSampleExpiresUsingReportedAgeAndTimeSinceReceipt() {
+        val sample = RfSignalSample.parse(JSONObject("""{"rssi":0,"rf_rx_dbm":-142,"rssi_age_ms":1400}"""))!!
+        val reading = TimedRfSignal(sample, 1000)
+        assertEquals(0, reading.current(1100)?.rssi)
+        assertEquals("≈ -142 dBm", RadioUiRules.formatRfDbm(reading.current(1100), false))
+        assertNull(reading.current(1101))
+        assertNull(TimedRfSignal(sample.copy(ageMs=1501), 1000).current(1000))
+        assertNull(TimedRfSignal(sample.copy(ageMs=null), 1000).current(1000))
+        assertNull(RadioUiRules.effectiveRfSignal(false, RadioActivityState(), reading))
+        assertEquals(reading, RadioUiRules.effectiveRfSignal(true, RadioActivityState(), reading))
     }
 }

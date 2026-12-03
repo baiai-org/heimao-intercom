@@ -38,8 +38,27 @@ class RadioActivityStateTest {
         assertEquals(1,live.getInt("ic_mode"));assertTrue(live.getBoolean("net_ready"));assertEquals(50,live.getInt("rssi"))
         assertTrue(timeline.fresh(1600));assertFalse(timeline.fresh(1601))
         val withRssi=RadioActivitySample.parse(frame(stamp=300).put("rssi",68),"board-A")!!
-        assertEquals(68,withRssi.rssi)
+        assertEquals(68,withRssi.rfSignal?.rssi)
         val liveWithRssi=RadioActivityState().accept(withRssi,200).live(JSONObject("""{"rssi":50}"""))
         assertEquals(68,liveWithRssi.getInt("rssi"))
+    }
+
+    @Test fun explicitUnavailableRfReportOutranksOldHttpAndLateActivity() {
+        val fresh = frame(stamp=100).put("rssi", 52).put("rf_rx_dbm", -90).put("rssi_age_ms", 100)
+        val unavailable = frame(stamp=200).put("rssi", 52)
+            .put("rf_rx_dbm", JSONObject.NULL).put("rssi_age_ms", 1900)
+        val older = RadioActivitySample.parse(fresh, "board-A")!!
+        val activity = RadioActivityState().accept(older, 10)
+            .accept(RadioActivitySample.parse(unavailable, "board-A")!!, 20)
+        assertSame(activity, activity.accept(older, 30))
+        val fallback = TimedRfSignal(RfSignalSample.parse(fresh)!!, 5)
+        val reading = RadioUiRules.effectiveRfSignal(true, activity, fallback)
+        assertNotNull(reading)
+        assertNull(reading!!.current(40))
+        val projected = activity.live(fresh)
+        assertEquals(52, projected.getInt("rssi"))
+        assertTrue(projected.has("rf_rx_dbm"))
+        assertTrue(projected.isNull("rf_rx_dbm"))
+        assertEquals(1900L, projected.getLong("rssi_age_ms"))
     }
 }

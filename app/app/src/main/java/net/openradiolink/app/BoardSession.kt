@@ -62,6 +62,11 @@ class BoardSession(
         val now=SystemClock.elapsedRealtime()
         publish { old -> old.copy(activity=old.activity.accept(sample,now)) }
     }
+    private fun SessionView.withHttpRfSignal(json: JSONObject, receivedAt: Long): SessionView {
+        val sample = RfSignalSample.parse(json) ?: return this
+        if ((httpRfSignal?.receivedAt ?: 0L) > receivedAt) return this
+        return copy(httpRfSignal = TimedRfSignal(sample, receivedAt))
+    }
     private suspend fun readActivity() { acceptActivity(api.activity()) }
     private fun liveNow()=view.value.activity.live(view.value.live)
     fun perform(action: suspend BoardSession.()->Unit): Job=scope.launch {
@@ -211,12 +216,18 @@ class BoardSession(
     suspend fun refresh(tables: Boolean=false) {
         val version=reads.get()
         val status=api.json("api/status")
+        val statusAt = SystemClock.elapsedRealtime()
         if(closed || version!=reads.get())return
         require(status.optString("device_id", api.deviceId) == api.deviceId) { "设备身份已变化，请重新连接" }
         acceptName(status)
         // Publish the status now; configuration queries do not hold up activity.
-        publish { it.copy(status=status,connected=true,phase="已连接",updated=System.currentTimeMillis(),error="") }
+        publish {
+            if (version != reads.get()) it else it.copy(
+                status=status,connected=true,phase="已连接",updated=System.currentTimeMillis(),error="",
+            ).withHttpRfSignal(status, statusAt)
+        }
         val live=api.json("api/live")
+        val liveAt = SystemClock.elapsedRealtime()
         val radio = try { api.json("api/radio") }
         catch (e: CancellationException) { throw e }
         catch (e: CertificateFailure) { throw e }
@@ -237,6 +248,7 @@ class BoardSession(
                 val timeout = radio?.let(RadioUiRules::txTimeoutSeconds)
                 val updated = old.copy(status=status,live=live,wifi=wifi,channels=channels,deviceMaintenance=deviceMaintenance,
                     connected=true,phase="已连接",updated=System.currentTimeMillis(),error="")
+                    .withHttpRfSignal(live, liveAt)
                 if (old.txTimeoutSaving) updated else updated.copy(radio=radio ?: old.radio,
                     txTimeoutReadFailed=old.txTimeoutSupported == true && timeout == null,
                     txTimeoutResult=if (timeout != null && timeout != RadioUiRules.txTimeoutSeconds(old.radio)) "" else old.txTimeoutResult)
@@ -246,10 +258,15 @@ class BoardSession(
     private suspend fun refreshActivity() {
         val version=reads.get()
         val status=api.json("api/status")
+        val statusAt = SystemClock.elapsedRealtime()
         val live=api.json("api/live")
+        val liveAt = SystemClock.elapsedRealtime()
         if(closed || version!=reads.get())return
         acceptName(status)
-        publish{it.copy(status=status,live=live,updated=System.currentTimeMillis())}
+        publish {
+            if (version != reads.get()) it else it.copy(status=status,live=live,updated=System.currentTimeMillis())
+                .withHttpRfSignal(status, statusAt).withHttpRfSignal(live, liveAt)
+        }
     }
     suspend fun claim(takeover: Boolean=false, hold: Boolean=true) {
         check(!closed && view.value.connected)
@@ -349,6 +366,35 @@ class BoardSession(
                     else RxGuardRules.readConfig(stored).takeIf { stored.optInt("mode") == mode }
                 check(confirmed != null && RxGuardRules.encode(confirmed) == value) {
                     "板端防回波保存值不一致，请刷新后重试"
+                }
+            }
+            "bridge_echo_p2p", "bridge_echo_relay" -> {
+                val mode = if (key == "bridge_echo_p2p") 1 else 2
+                // A poll started before the acknowledgement can still carry the previous settings.
+                val confirmedRead = reads.incrementAndGet()
+                if (response.has("bridge_echo_config")) {
+                    val confirmed = BridgeEchoRules.confirmed(response, null, mode)
+                    check(confirmed != null && BridgeEchoRules.encode(confirmed) == value) {
+                        "手台伪回波保存值不一致，请刷新后重试"
+                    }
+                    publish {
+                        it.copy(status=BridgeEchoRules.withConfig(it.status, mode, confirmed))
+                    }
+                } else {
+                    val status = api.json("api/status")
+                    val statusAt = SystemClock.elapsedRealtime()
+                    check(!closed && reads.get() == confirmedRead &&
+                        status.optString("device_id", api.deviceId) == api.deviceId) {
+                        "手台状态已变化，未能确认伪回波设置"
+                    }
+                    publish {
+                        if (confirmedRead != reads.get()) it else it.copy(status=status)
+                            .withHttpRfSignal(status, statusAt)
+                    }
+                    val confirmed = BridgeEchoRules.confirmed(response, status, mode)
+                    check(confirmed != null && BridgeEchoRules.encode(confirmed) == value) {
+                        "手台伪回波保存值不一致，请刷新后重试"
+                    }
                 }
             }
             "tail" -> check(acceptTail(response).id == value.toInt()) { "尾音类型回读不一致" }
@@ -625,7 +671,11 @@ class BoardSession(
                     } else api.json("api/live")
                     if(ticket!=press.get() || !canRecord())return@withLock
                     currentLive=live;attemptMode=RadioStateRules.mode(live,view.value.status)
-                    publish{it.copy(live=live)}
+                    val liveAt = SystemClock.elapsedRealtime()
+                    publish {
+                        val updated = it.copy(live=live)
+                        if (realtime) updated else updated.withHttpRfSignal(live, liveAt)
+                    }
                     RadioStateRules.networkBlock(live,view.value.status)?.let{throw PttDenied(it)}
                     val next=tx+1;check(next<=4294967295L) { "请重新开启通联会话" };tx=next;t=tx
                     heldTx=t
@@ -679,7 +729,11 @@ class BoardSession(
                     if(e.reason=="network_not_ready") {
                         try {
                             if(realtime)withTimeoutOrNull(1000){readActivity();latest=liveNow()}
-                            else withTimeoutOrNull(1000){api.json("api/live")}?.let{latest=it;publish{v->v.copy(live=it)}}
+                            else withTimeoutOrNull(1000) { api.json("api/live") }?.let { live ->
+                                latest = live
+                                val receivedAt = SystemClock.elapsedRealtime()
+                                publish { it.copy(live=live).withHttpRfSignal(live, receivedAt) }
+                            }
                         }
                         catch(cancel:CancellationException){throw cancel}
                         catch(_:Exception){ }

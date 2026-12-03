@@ -38,4 +38,29 @@ class BridgeEchoRulesTest {
         status.getJSONObject("bridge_echo").put("version", 2)
         assertNull(BridgeEchoRules.read(status, 1))
     }
+
+    @Test fun confirmsSavedModeAndFallsBackOnlyWhenAckFieldIsAbsent() {
+        val status = JSONObject("""{"bridge_echo":{"version":1,"p2p":{"en":1,"delay_ms":200,"dur_ms":300}}}""")
+        val ack = JSONObject("""{"ok":true,"bridge_echo_config":{"mode":1,"en":0,"delay_ms":1000,"dur_ms":2000}}""")
+        val stored = BridgeEchoRules.Config(false, 1000, 2000)
+        assertEquals(stored, BridgeEchoRules.confirmed(ack, status, 1))
+        assertNull(BridgeEchoRules.confirmed(ack, status, 2))
+        val updated = BridgeEchoRules.withConfig(status, 1, stored)
+        assertEquals(stored, BridgeEchoRules.read(updated, 1))
+        val legacyAck = JSONObject().put("ok", true)
+        val legacy = BridgeEchoRules.Config(true, 200, 300)
+        assertEquals(legacy, BridgeEchoRules.confirmed(legacyAck, status, 1))
+        assertNull(BridgeEchoRules.confirmed(legacyAck, null, 1))
+        assertNull(BridgeEchoRules.confirmed(legacyAck.put("bridge_echo_config", JSONObject.NULL), status, 1))
+    }
+
+    @Test fun formatsPhysicalTimingAndSkipReasonForTheMatchingMode() {
+        val status = JSONObject("""{"bridge_echo":{"version":1,"last":{"mode":1,"reason":"completed","actual_delay_ms":350,"actual_duration_ms":200}}}""")
+        assertEquals("最近一次伪回波 · 已完成 · 实际延时 350 ms · 实际时长 200 ms", BridgeEchoRules.lastSummary(status, 1))
+        assertNull(BridgeEchoRules.lastSummary(status, 2))
+        val last = status.getJSONObject("bridge_echo").getJSONObject("last")
+        last.put("reason", "rx_guard").put("actual_delay_ms", JSONObject.NULL)
+            .put("actual_duration_ms", JSONObject.NULL)
+        assertEquals("最近一次伪回波 · 接收保护中，已跳过", BridgeEchoRules.lastSummary(status, 1))
+    }
 }

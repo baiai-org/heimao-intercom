@@ -238,7 +238,7 @@ import kotlin.math.roundToInt
 
                 // RF Signal Level Meter Card (24-segment bar + dBm, directly below VFO Hero Card)
                 RfLevelMeterCard(
-                    rssi = RadioUiRules.effectiveRssi(s.connected, s.activity.sample, s.live, s.status),
+                    signal = RadioUiRules.effectiveRfSignal(s.connected, s.activity, s.httpRfSignal),
                     transmitting = rawActivity == RadioActivity.TRANSMIT,
                 )
 
@@ -519,16 +519,26 @@ import kotlin.math.roundToInt
     }
 }
 
-@Composable private fun RfLevelMeterCard(rssi: Int?, transmitting: Boolean) {
+@Composable private fun RfLevelMeterCard(signal: TimedRfSignal?, transmitting: Boolean) {
     val dark = LocalRadioDark.current
     val reduced = LocalReducedMotion.current
+    var now by remember(signal, transmitting) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(signal, transmitting) {
+        val expires = signal?.expiresAt() ?: return@LaunchedEffect
+        delay((expires - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        now = SystemClock.elapsedRealtime()
+    }
+    val reading = signal?.current(now)
+    val rssi = reading?.rssi
     val fraction = RadioUiRules.rfMeterFraction(rssi, transmitting)
-    val labelText = RadioUiRules.formatRfDbm(rssi, transmitting)
+    val labelText = RadioUiRules.formatRfDbm(reading, transmitting)
     val count = 24
     val lit = (fraction * count).roundToInt().coerceIn(0, count)
     var peak by remember { mutableIntStateOf(0) }
-    LaunchedEffect(lit, reduced) {
-        if (reduced || lit >= peak) {
+    LaunchedEffect(lit, reduced, transmitting, reading != null) {
+        if (transmitting || reading == null) {
+            peak = 0
+        } else if (reduced || lit >= peak) {
             peak = lit
         } else {
             delay(200)
@@ -554,7 +564,9 @@ import kotlin.math.roundToInt
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
                 .semantics(mergeDescendants = true) {
-                    contentDescription = "射频电平 $labelText"
+                    contentDescription = if (rssi != null && !transmitting) {
+                        "射频电平 $labelText，原始 RSSI $rssi"
+                    } else "射频电平 $labelText"
                 },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
