@@ -2971,7 +2971,7 @@ button {
     </div>
     <div class="telemetry-strip">
       <span class="pill" id="wifiPill">WiFi ...</span>
-      <span class="pill" id="lanPill">LAN -</span>
+      <span class="pill" id="lanPill" hidden>LAN -</span>
       <button type="button" id="panelLayoutToggle" aria-pressed="false">切换到详细版</button>
       <button type="button" id="panelThemeToggle" title="切换白天 / 黑夜">☀ 白天</button>
       <button type="button" id="panelMotionToggle" aria-pressed="false" title="切换液态动效 / 省电模式">✦ 液态</button>
@@ -3787,6 +3787,9 @@ button {
         <div class="subcard-head">服务端口（管理面板与通信接口）</div>
         <div id="portsActiveHint" style="font-size:11.5px;color:var(--dim);margin-bottom:8px;line-height:1.5">
           当前生效：HTTP 80 · HTTPS 443 · P2P UDP 54321
+        </div>
+        <div id="portsPanelAddrs" style="font-size:11.5px;color:var(--fg-2);margin:0 0 10px;padding:8px 10px;border-radius:8px;background:var(--bg-2);border:1px solid var(--line);line-height:1.65;word-break:break-all">
+          管理面板访问地址：读取中…
         </div>
         <div class="row" style="gap:8px;flex-wrap:wrap">
           <label for="portHttpIn" style="flex:0 0 92px">HTTP 端口</label>
@@ -7286,16 +7289,29 @@ async function refresh() {
       return '<a href="' + href + '" target="_blank" rel="noopener" style="color:inherit">' + escHtml(label) + '</a>';
     };
     const domainStatus = {pending: '域名发布中', error: '域名发布异常', conflict: '配置名重名'};
-    const lanParts = [lanIp && lanLink(lanIp), lanHost && lanLink(lanHost), lanIp6 && lanLink(lanIp6), domainStatus[s.wifi.mdns_state]].filter(Boolean);
-    $('lanPill').innerHTML = s.wifi.connected
-      ? lanParts.join(' · ')
-      : (s.wifi.ap ? ('AP ' + escHtml(s.wifi.ap_ip)) : escHtml(s.wifi.state));
-    $('lanPill').className = 'pill ' + (s.wifi.connected ? 'up' : 'down');
-    const devNetAddr = document.getElementById('deviceNetAddr');
-    if (devNetAddr) {
-      devNetAddr.innerHTML = s.wifi.connected
-        ? ('当前管理地址：' + (lanParts.length ? lanParts.join(' · ') : '获取中…'))
+    const lanPillEl = $('lanPill');
+    if (lanPillEl) {
+      if (s.wifi.connected) {
+        lanPillEl.hidden = true;
+      } else {
+        lanPillEl.hidden = false;
+        lanPillEl.textContent = s.wifi.ap ? ('AP ' + s.wifi.ap_ip) : s.wifi.state;
+        lanPillEl.className = 'pill down';
+      }
+    }
+    const portsAddrsEl = $('portsPanelAddrs');
+    if (portsAddrsEl) {
+      const mStat = domainStatus[s.wifi.mdns_state] ? (' <span style="color:var(--dim)">(' + domainStatus[s.wifi.mdns_state] + ')</span>') : '';
+      const nextHtml = s.wifi.connected
+        ? ('<div style="font-size:11px;color:var(--dim);margin-bottom:4px">管理面板访问地址</div>'
+          + '<div><span style="color:var(--dim)">IPv4：</span><span style="font-family:var(--mono)">' + (lanIp ? lanLink(lanIp) : '—') + '</span></div>'
+          + '<div><span style="color:var(--dim)">域名：</span><span style="font-family:var(--mono)">' + (lanHost ? lanLink(lanHost) : '—') + '</span>' + mStat + '</div>'
+          + '<div><span style="color:var(--dim)">IPv6：</span><span style="font-family:var(--mono)">' + (lanIp6 ? lanLink(lanIp6) : '<span style="color:var(--dim)">未获取</span>') + '</span></div>')
         : ('当前网络状态：' + (s.wifi.ap ? ('AP ' + escHtml(s.wifi.ap_ip)) : escHtml(s.wifi.state)));
+      if (portsAddrsEl.dataset.rendered !== nextHtml) {
+        portsAddrsEl.dataset.rendered = nextHtml;
+        portsAddrsEl.innerHTML = nextHtml;
+      }
     }
     if (s.ports && window.syncServicePortsUi) { window.syncServicePortsUi(s.ports); }
 
@@ -7801,7 +7817,7 @@ refresh();
   audio.querySelector('h2').textContent='音频增益';eq.querySelector('h2').textContent='调音台 EQ';rf.querySelector('h2').textContent='射频参数';ch.querySelector('h2').textContent='预设信道';
   move(audio,'audio');move(tail,'audio');move(eq,'audio');
   const maintenance=document.getElementById('log').closest('.card');maintenance.querySelector('h2').textContent='日志、升级与恢复';move(maintenance,'device');
-  const link=card('网络管理');link.innerHTML='<h3>网络管理</h3><div id="deviceNetAddr" class="hint" style="margin:0 0 8px;word-break:break-all">当前管理地址：读取中…</div><a href="/setup">打开 Wi-Fi 与网络设置</a>';pages.device.append(link);
+  const link=card('网络管理');link.innerHTML='<h3>网络管理</h3><a href="/setup">打开 Wi-Fi 与网络设置</a>';pages.device.append(link);
   function subnav(page,items){const tabs=document.createElement('div');tabs.className='panel-subnav';pages[page].children[0].after(tabs);items.forEach(([title,el],i)=>{const b=document.createElement('button');b.textContent=title;b.classList.toggle('on',i===0);tabs.append(b);el.hidden=i!==0;b.onclick=()=>{for(const [,node] of items)node.hidden=node!==el;for(const button of tabs.children)button.classList.toggle('on',button===b);};});}
   subnav('radio',[['射频参数',rf],['预设信道',ch]]);subnav('audio',[['调音台 EQ',eq],['增益',audio],['尾音',tail]]);
   // Empty legacy wrappers are hidden only after all existing nodes have been moved.
