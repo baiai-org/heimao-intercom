@@ -90,6 +90,7 @@
 #include "bridge.h"
 #include "net_audio_denoise.h"
 #include "netcom.h"
+#include "net_ports.h"
 #include "radio_led.h"
 #include "opus_link.h"
 #include "net_wifi.h"
@@ -321,9 +322,16 @@ static void psk_compute(uint16_t room, const uint8_t mac[6], uint8_t out[NP_CHEC
 static int      s_sock_main = -1;
 static int      s_sock_probe = -1;
 static int      s_sock6 = -1;      /* dual-stack partner for IPv6 peers */
+static uint16_t s_bound_main_port = UDP_PORT_MAIN;
+static uint16_t s_bound_probe_port = UDP_PORT_PROBE;
 
 static esp_err_t socket_up(void)
 {
+    const uint16_t main_port = net_ports_p2p();
+    const uint16_t probe_port = net_ports_p2p_probe(main_port);
+    s_bound_main_port = main_port;
+    s_bound_probe_port = probe_port;
+
     s_sock_main = lwip_socket(AF_INET, SOCK_DGRAM, 0);
     if (s_sock_main < 0) {
         ESP_LOGE(TAG, "main socket failed");
@@ -333,9 +341,9 @@ static esp_err_t socket_up(void)
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = 0;              /* INADDR_ANY */
-    put_be16((uint8_t *)&a.sin_port, UDP_PORT_MAIN);
+    put_be16((uint8_t *)&a.sin_port, main_port);
     if (lwip_bind(s_sock_main, (struct sockaddr *)&a, sizeof(a)) != 0) {
-        ESP_LOGE(TAG, "bind main:%u failed", (unsigned)UDP_PORT_MAIN);
+        ESP_LOGE(TAG, "bind main:%u failed", (unsigned)main_port);
         lwip_close(s_sock_main); s_sock_main = -1;
         return ESP_FAIL;
     }
@@ -348,7 +356,7 @@ static esp_err_t socket_up(void)
         memset(&p, 0, sizeof(p));
         p.sin_family = AF_INET;
         p.sin_addr.s_addr = 0;
-        put_be16((uint8_t *)&p.sin_port, UDP_PORT_PROBE);
+        put_be16((uint8_t *)&p.sin_port, probe_port);
         if (lwip_bind(s_sock_probe, (struct sockaddr *)&p, sizeof(p)) != 0) {
             lwip_close(s_sock_probe); s_sock_probe = -1;
         }
@@ -364,14 +372,15 @@ static esp_err_t socket_up(void)
         memset(&a6, 0, sizeof(a6));
         a6.sin6_family = AF_INET6;
         a6.sin6_addr = in6addr_any;
-        a6.sin6_port = htons(UDP_PORT_MAIN);
+        a6.sin6_port = htons(main_port);
         if (lwip_bind(s_sock6, (struct sockaddr *)&a6, sizeof(a6)) != 0) {
             lwip_close(s_sock6);
             s_sock6 = -1;
         }
     }
-    ESP_LOGI(TAG, "sockets up: main:%u probe:%s ipv6:%s", (unsigned)UDP_PORT_MAIN,
-             s_sock_probe >= 0 ? "54322" : "(no probe)",
+    ESP_LOGI(TAG, "sockets up: main:%u probe:%u(%s) ipv6:%s", (unsigned)main_port,
+             (unsigned)probe_port,
+             s_sock_probe >= 0 ? "ok" : "no",
              s_sock6 >= 0 ? "yes" : "no");
     return ESP_OK;
 }
@@ -1627,15 +1636,15 @@ static bool stun_response(uint8_t *pkt, int len)
     ip = htonl(ip);
 
     const int64_t rtt = now_ms() - pd->sent_ms;
-    if (pd->server_idx == -1) {        /* probe socket (local 54322) */
-        s_probe_port_preserved = (port == UDP_PORT_PROBE);
+    if (pd->server_idx == -1) {        /* probe socket */
+        s_probe_port_preserved = (port == s_bound_probe_port);
         nat_preserving_update();
     } else {
         s_pub_ip = ip;
         s_pub_port = port;
         s_last_stun_ms = now_ms();
         s_last_rtt_ms = (rtt > 0 && rtt < 60000) ? (int)rtt : 0;
-        s_main_port_preserved = (port == UDP_PORT_MAIN);
+        s_main_port_preserved = (port == s_bound_main_port);
         nat_preserving_update();
         struct in_addr a;
         a.s_addr = ip;
@@ -2813,7 +2822,7 @@ static esp_err_t netp2pnet_start(const netcom_cfg_t *cfg)
         return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "engine up: room %u, udp %u, hub %s, stun list %s",
-             netcom_room(), (unsigned)UDP_PORT_MAIN,
+             netcom_room(), (unsigned)s_bound_main_port,
              s_hub_on ? "ON" : "off",
              s_stun_str[0] ? s_stun_str : "built-in");
     return ESP_OK;
@@ -2994,6 +3003,18 @@ void netp2pnet_init(void)
     (void)peer_labels_init();    /* Independent labels never change admission. */
     peers_load();               /* NVS: peer table, hub flag, stun override */
     netcom_register_engine(NETCOM_MODE_NETP2P, &s_engine);
+}
+
+bool netp2pnet_restart_if_running(void)
+{
+    if (!s_started) { return false; }
+    (void)netp2pnet_stop();
+    const esp_err_t err = netp2pnet_start(NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "restart on port %u failed: %s",
+                 (unsigned)net_ports_p2p(), esp_err_to_name(err));
+    }
+    return true;
 }
 
 /* --------------------------------------------------------------- public API */

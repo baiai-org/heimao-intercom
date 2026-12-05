@@ -3783,6 +3783,34 @@ button {
           <button id="onlineUpdateLater" type="button" hidden>稍后</button>
         </div>
       </div>
+      <div id="servicePorts" class="subcard" style="margin-top:12px">
+        <div class="subcard-head">服务端口（管理面板与通信接口）</div>
+        <div id="portsActiveHint" style="font-size:11.5px;color:var(--dim);margin-bottom:8px;line-height:1.5">
+          当前生效：HTTP 80 · HTTPS 443 · P2P UDP 54321
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="portHttpIn" style="flex:0 0 92px">HTTP 端口</label>
+          <input type="number" id="portHttpIn" min="1" max="65535" step="1" placeholder="80" style="width:110px">
+          <span style="font-size:11px;color:var(--dim)">默认 80（APP/网页入口）</span>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="portHttpsIn" style="flex:0 0 92px">HTTPS 端口</label>
+          <input type="number" id="portHttpsIn" min="1" max="65535" step="1" placeholder="443" style="width:110px">
+          <span style="font-size:11px;color:var(--dim)">默认 443（加密面板/WSS）</span>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="portP2pIn" style="flex:0 0 92px">P2P 端口</label>
+          <input type="number" id="portP2pIn" min="1024" max="65535" step="1" placeholder="54321" style="width:110px">
+          <span style="font-size:11px;color:var(--dim)">默认 54321（公网直连 UDP）</span>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;margin-bottom:0">
+          <button id="portsSaveBtn" class="pri" type="button">保存并应用端口</button>
+          <button id="portsResetBtn" type="button">恢复默认 (80/443/54321)</button>
+        </div>
+        <div id="portsMsg" style="font-size:11.5px;color:var(--dim);margin-top:6px;line-height:1.5">
+          修改 HTTP/HTTPS 端口后服务将短暂重启并自动跳转；AP 配网模式始终保持 80/443 防失联。
+        </div>
+      </div>
     </div>
 
 
@@ -4470,13 +4498,18 @@ function sdrFriendlyError(err) {
   };
   return map[raw] || ('发射未启动：' + raw);
 }
-(function sdrHttpsEntry() {
+function formatPanelOrigin(protocol, host, port) {
+  const p = Number(port) || (protocol === 'https:' ? 443 : 80);
+  const def = protocol === 'https:' ? 443 : 80;
+  return protocol + '//' + host + (p === def ? '' : ':' + p) + '/';
+}
+function sdrHttpsEntry(httpsPort) {
   if (!window.isSecureContext) {
-    $('sdrHttpsLink').href = 'https://' + location.hostname +
-      (location.port && location.port !== '80' ? ':' + location.port : '') + '/';
+    $('sdrHttpsLink').href = formatPanelOrigin('https:', location.hostname, httpsPort || 443);
     $('sdrHttpsHint').style.display = '';
   }
-})();
+}
+sdrHttpsEntry(443);
 
 /* Fixed anti-alias/reconstruction filters; no level-dependent processing. */
 function sdrBiquad(fs, fc, Q) {
@@ -7229,16 +7262,24 @@ async function refresh() {
       : (wifiIcon(0) + ' ' + escHtml(s.wifi.state));
     $('wifiPill').className = 'pill ' + (s.wifi.connected ? 'up' : 'down');
 
+    const activeHttps = Number(s.ports?.active_https ?? s.ports?.https ?? 443) || 443;
+    if (typeof sdrHttpsEntry === 'function') sdrHttpsEntry(activeHttps);
     const defaultHost = s.wifi.mdns_host ?? s.wifi.host ?? '';
     const lanHost = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(defaultHost) ? defaultHost + '.local' : '';
     const lanIp = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(s.wifi.ip) ? s.wifi.ip : '';
-    const lanLink = address => '<a href="https://' + address + '/" target="_blank" rel="noopener" style="color:inherit">' +
-      address + '</a>';
+    const lanLink = address => {
+      const href = typeof formatPanelOrigin === 'function'
+        ? formatPanelOrigin('https:', address, activeHttps)
+        : ('https://' + address + (activeHttps === 443 ? '' : ':' + activeHttps) + '/');
+      const label = activeHttps === 443 ? address : (address + ':' + activeHttps);
+      return '<a href="' + href + '" target="_blank" rel="noopener" style="color:inherit">' + label + '</a>';
+    };
     const domainStatus = {pending: '域名发布中', error: '域名发布异常', conflict: '配置名重名'};
     $('lanPill').innerHTML = s.wifi.connected
       ? [lanIp && lanLink(lanIp), lanHost && lanLink(lanHost), domainStatus[s.wifi.mdns_state]].filter(Boolean).join(' · ')
       : (s.wifi.ap ? ('AP ' + escHtml(s.wifi.ap_ip)) : escHtml(s.wifi.state));
     $('lanPill').className = 'pill ' + (s.wifi.connected ? 'up' : 'down');
+    if (s.ports && window.syncServicePortsUi) { window.syncServicePortsUi(s.ports); }
 
     const mm = Math.floor(s.uptime / 60), ss = s.uptime % 60;
     const uptimeText = mm + 'm' + ss + 's · ' + Math.round(s.heap / 1024) + 'KB';
@@ -8025,6 +8066,107 @@ refresh();
   /* Subtle mobile haptic confirmation on PTT press */
   document.querySelectorAll('button.tx').forEach(b => {
     b.addEventListener('pointerdown', () => { if (!b.disabled) vibe(14); }, { passive: true });
+  });
+})();
+
+(function initServicePortsUi() {
+  const httpIn = $('portHttpIn');
+  const httpsIn = $('portHttpsIn');
+  const p2pIn = $('portP2pIn');
+  const saveBtn = $('portsSaveBtn');
+  const resetBtn = $('portsResetBtn');
+  const activeHint = $('portsActiveHint');
+  const msgEl = $('portsMsg');
+  if (!httpIn || !httpsIn || !p2pIn || !saveBtn || !resetBtn) return;
+
+  let dirty = false;
+  let busy = false;
+  let lastPorts = { http: 80, https: 443, p2p: 54321, active_http: 80, active_https: 443, ap_fallback: false };
+
+  function markDirty() { dirty = true; }
+  [httpIn, httpsIn, p2pIn].forEach(el => el.addEventListener('input', markDirty));
+
+  window.syncServicePortsUi = function syncServicePortsUi(ports) {
+    if (!ports) return;
+    lastPorts = Object.assign({}, lastPorts, ports);
+    const activeHttp = Number(ports.active_http ?? ports.http ?? 80) || 80;
+    const activeHttps = Number(ports.active_https ?? ports.https ?? 443) || 443;
+    const p2p = Number(ports.p2p ?? 54321) || 54321;
+    const fb = ports.ap_fallback ? '（AP 配网模式临时使用 80/443，连回路由器后自动启用自定义端口）' : '';
+    if (activeHint) {
+      activeHint.textContent = '当前生效：HTTP ' + activeHttp + ' · HTTPS ' + activeHttps + ' · P2P UDP ' + p2p + fb;
+    }
+    const active = document.activeElement;
+    if (!dirty && active !== httpIn && active !== httpsIn && active !== p2pIn) {
+      httpIn.value = String(Number(ports.http ?? 80) || 80);
+      httpsIn.value = String(Number(ports.https ?? 443) || 443);
+      p2pIn.value = String(p2p);
+    }
+  };
+
+  function validatePorts(h, s, p) {
+    if (!Number.isInteger(h) || h < 1 || h > 65535) return 'HTTP 端口须为 1–65535 的整数';
+    if (!Number.isInteger(s) || s < 1 || s > 65535) return 'HTTPS 端口须为 1–65535 的整数';
+    if (h === s) return 'HTTP 与 HTTPS 端口不能相同';
+    if (!Number.isInteger(p) || p < 1024 || p > 65535) return '公网直连 P2P 端口须为 1024–65535 的整数';
+    return '';
+  }
+
+  async function submitPorts(payload, confirmText) {
+    if (busy) return;
+    if (confirmText && !window.confirm(confirmText)) return;
+    busy = true;
+    saveBtn.disabled = true;
+    resetBtn.disabled = true;
+    msgEl.textContent = '正在保存端口配置…';
+    try {
+      const r = await fetch('/api/ports', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || !data.ok) {
+        throw new Error(data.err || ('HTTP ' + r.status));
+      }
+      dirty = false;
+      window.syncServicePortsUi(data);
+      if (data.restarting) {
+        const isHttps = location.protocol === 'https:';
+        const nextPort = isHttps ? Number(data.active_https || data.https || 443) : Number(data.active_http || data.http || 80);
+        const target = formatPanelOrigin(location.protocol, location.hostname, nextPort);
+        msgEl.textContent = '端口已保存，服务正在切换，即将跳转到 ' + target + ' …';
+        setTimeout(() => { location.href = target; }, 1600);
+      } else {
+        msgEl.textContent = data.p2p_restarted
+          ? '端口已保存，公网直连引擎已切换到新端口。'
+          : '端口配置已保存。';
+      }
+    } catch (e) {
+      msgEl.textContent = '保存失败：' + (e && e.message ? e.message : e);
+    } finally {
+      busy = false;
+      saveBtn.disabled = false;
+      resetBtn.disabled = false;
+    }
+  }
+
+  saveBtn.addEventListener('click', () => {
+    const h = Number(httpIn.value.trim());
+    const s = Number(httpsIn.value.trim());
+    const p = Number(p2pIn.value.trim());
+    const err = validatePorts(h, s, p);
+    if (err) { msgEl.textContent = err; return; }
+    const willRestart = h !== Number(lastPorts.http) || s !== Number(lastPorts.https);
+    const tip = willRestart
+      ? ('确认将服务端口修改为 HTTP ' + h + ' / HTTPS ' + s + ' / P2P ' + p + '？\n修改 HTTP/HTTPS 端口后管理服务会短暂重启并自动跳转。')
+      : '';
+    submitPorts({ http: h, https: s, p2p: p }, tip);
+  });
+
+  resetBtn.addEventListener('click', () => {
+    submitPorts({ reset: true }, '确认恢复默认端口（HTTP 80 / HTTPS 443 / P2P 54321）？');
   });
 })();
 

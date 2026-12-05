@@ -7,6 +7,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
 #include "panel_address.h"
+#include "net_ports.h"
 #include <assert.h>
 int main(void) {
     const struct {
@@ -71,7 +72,30 @@ int main(void) {
     char tiny2[4] = "old";
     assert(!panel_https_location("192.0.2.178", tiny2, sizeof(tiny2)));
     assert(tiny2[0] == '\0');
-    puts("PASS: exact configured mDNS name, DHCP address, HTTP/HTTPS, no downgrade, no IP loop, unrelated/proxy hosts, invalid address and bounded output; HTTPS entry");
+
+    /* Custom port validation and redirect formatting */
+    const char *verr = NULL;
+    assert(net_ports_valid(80, 443, 54321, &verr) && verr == NULL);
+    assert(net_ports_valid(8080, 8443, 55000, &verr) && verr == NULL);
+    assert(!net_ports_valid(0, 443, 54321, &verr) && verr != NULL);
+    assert(!net_ports_valid(80, 0, 54321, &verr) && verr != NULL);
+    assert(!net_ports_valid(8080, 8080, 54321, &verr) && verr != NULL);
+    assert(!net_ports_valid(80, 443, 1023, &verr) && verr != NULL);
+    assert(net_ports_p2p_probe(54321) == 54322);
+    assert(net_ports_p2p_probe(65535) == 65534);
+
+    char outp[64] = "";
+    assert(panel_https_location_port("192.0.2.178", 8443, outp, sizeof(outp)));
+    assert(!strcmp(outp, "https://192.0.2.178:8443/"));
+    assert(panel_https_location_port("192.0.2.178", 443, outp, sizeof(outp)));
+    assert(!strcmp(outp, "https://192.0.2.178/"));
+    assert(panel_address_location_port("orl2.local:8080", "orl2", "192.0.2.178", false, 8080, outp, sizeof(outp)));
+    assert(!strcmp(outp, "http://192.0.2.178:8080/"));
+    assert(panel_address_location_port("orl2.local:8443", "orl2", "192.0.2.178", true, 8443, outp, sizeof(outp)));
+    assert(!strcmp(outp, "https://192.0.2.178:8443/"));
+    assert(!panel_address_location_port("orl2.local:80", "orl2", "192.0.2.178", false, 8080, outp, sizeof(outp)));
+
+    puts("PASS: exact configured mDNS name, DHCP address, HTTP/HTTPS, no downgrade, no IP loop, unrelated/proxy hosts, invalid address and bounded output; HTTPS entry & custom ports");
     return 0;
 }
 '''

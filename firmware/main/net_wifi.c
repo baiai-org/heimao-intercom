@@ -1,5 +1,6 @@
 /* Saved Wi-Fi management. All driver transitions run in one worker. */
 #include "net_wifi.h"
+#include "net_http.h"
 #include "maintenance_clock.h"
 #include "brand.h"
 #include "wifi_policy.h"
@@ -74,6 +75,7 @@ static dns_server_handle_t s_dns;
 static net_wifi_panel_t s_panel;
 static bool s_mdns_dirty = true, s_mdns_syncing;
 static bool s_mdns_initialized, s_mdns_listener, s_mdns_http, s_mdns_service;
+static uint16_t s_mdns_http_port, s_mdns_service_port, s_mdns_https_port;
 static unsigned s_mdns_attempts;
 static bool s_mdns_announce;
 static int64_t s_mdns_retry_at;
@@ -225,24 +227,47 @@ static esp_err_t register_mdns(const char *requested)
     char display[64];
     const char *id = device_identity_id();
     snprintf(display, sizeof(display), HM_DEVICE_NAME "-%s", id + strlen(id) - 6);
+    const uint16_t http_port = net_http_active_port();
+    const uint16_t https_port = net_http_active_https_port();
+    char https_port_str[8];
+    snprintf(https_port_str, sizeof(https_port_str), "%u", (unsigned)https_port);
+
+    if (s_mdns_http && s_mdns_http_port != http_port) {
+        (void)mdns_service_remove("_http", "_tcp");
+        s_mdns_http = false;
+    }
     if (!s_mdns_http) {
-        err = mdns_service_add(display, "_http", "_tcp", 80, NULL, 0);
+        err = mdns_service_add(display, "_http", "_tcp", http_port, NULL, 0);
         if (err != ESP_OK) { return err; }
         s_mdns_http = true;
+        s_mdns_http_port = http_port;
     }
     device_name_t name;
     device_name_get(&name);
+    if (s_mdns_service && (s_mdns_service_port != http_port || s_mdns_https_port != https_port)) {
+        (void)mdns_service_remove("_openradiolink", "_tcp");
+        s_mdns_service = false;
+    }
     if (s_mdns_service) {
         return mdns_service_txt_item_set("_openradiolink", "_tcp", "custom_name", name.name);
     }
-    mdns_txt_item_t txt[] = {{"device_id", device_identity_id()}, {"api", "2"}, {"https", "443"},
+    mdns_txt_item_t txt[] = {{"device_id", device_identity_id()}, {"api", "2"}, {"https", https_port_str},
         {"project", HM_PROJECT_NAME}, {"device_name", HM_DEVICE_NAME}, {"custom_name", name.name}};
-    err = mdns_service_add(display, "_openradiolink", "_tcp", 80, txt, sizeof(txt) / sizeof(txt[0]));
+    err = mdns_service_add(display, "_openradiolink", "_tcp", http_port, txt, sizeof(txt) / sizeof(txt[0]));
     s_mdns_service = err == ESP_OK;
+    if (s_mdns_service) {
+        s_mdns_service_port = http_port;
+        s_mdns_https_port = https_port;
+    }
     return err;
 }
 
 void net_wifi_name_changed(void)
+{
+    signal_wifi(EV_MDNS);
+}
+
+void net_wifi_ports_changed(void)
 {
     signal_wifi(EV_MDNS);
 }
@@ -323,6 +348,7 @@ static void ap_stop(void)
     (void)esp_wifi_set_mode(WIFI_MODE_STA);
     s_ap_on = false;
     s_setup_until = 0; s_setup_owner[0] = 0;
+    if (!s_shutting_down) { (void)net_http_sync_ports_async(150); }
 }
 
 static esp_err_t ap_start(void)
@@ -346,6 +372,7 @@ static esp_err_t ap_start(void)
     s_next_scan = wifi_now() + 1500;
     strcpy(s_state, "setup AP");
     ESP_LOGW(TAG, "open provisioning AP enabled; saved profiles preserved");
+    (void)net_http_sync_ports_async(150);
     return ESP_OK;
 }
 
@@ -441,8 +468,9 @@ static void announce_gateway(int64_t now)
     char body[640];
     const int n = snprintf(body, sizeof(body),
         "{\"service\":\"OpenRadioLink\",\"project\":\"" HM_PROJECT_NAME "\",\"device_name\":\"" HM_DEVICE_NAME "\","
-        "\"device_id\":\"%s\",\"custom_name\":\"%s\",\"api\":2,\"ip\":\"%s\",\"http\":80,\"https\":443}",
-        device_identity_id(), escaped, s_ip);
+        "\"device_id\":\"%s\",\"custom_name\":\"%s\",\"api\":2,\"ip\":\"%s\",\"http\":%u,\"https\":%u}",
+        device_identity_id(), escaped, s_ip,
+        (unsigned)net_http_active_port(), (unsigned)net_http_active_https_port());
     if (n > 0 && (size_t)n < sizeof(body)) {
         (void)sendto(fd, body, n, MSG_DONTWAIT, (struct sockaddr *)&to, sizeof(to));
     }

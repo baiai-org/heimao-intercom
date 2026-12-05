@@ -173,6 +173,7 @@ class BoardSession(
         else if(profile.nameRevision>=0) { profile=profile.copy(customName="",nameRevision=-1);nameCache(profile) }
         publish { it.copy(profileId=profile.id,deviceId=id,phase="读取实际状态",error="",
             eqPresetsSupported=capabilities.optInt("eq_presets")>=1,
+            customPortsSupported=capabilities.optInt("custom_ports")>=1,
             txTimeoutSupported=capabilities.optInt("tx_timeout")>=1) }
     }
     private suspend fun acceptName(data:JSONObject,verified:Boolean=false)=nameLock.withLock {
@@ -198,6 +199,22 @@ class BoardSession(
             if(e.status==409) { refresh();throw IOException("名称已变化或存储不可用，请核对最新名称后重试") }
             throw e
         }
+    }
+    suspend fun savePorts(http:Int,https:Int,p2p:Int):PortApplyResult {
+        check(capabilities.optInt("custom_ports")>=1) { "升级手台固件后可自定义服务端口" }
+        ensureLease();reads.incrementAndGet()
+        val reply=api.json("api/ports",JSONObject().put("http",http).put("https",https).put("p2p",p2p))
+        val result=PortRules.fromReply(reply)
+        if(!result.restarting)refresh(true)
+        return result
+    }
+    suspend fun resetPorts():PortApplyResult {
+        check(capabilities.optInt("custom_ports")>=1) { "升级手台固件后可自定义服务端口" }
+        ensureLease();reads.incrementAndGet()
+        val reply=api.json("api/ports",JSONObject().put("reset",true))
+        val result=PortRules.fromReply(reply)
+        if(!result.restarting)refresh(true)
+        return result
     }
     private suspend fun renewSetup() {
         api.setupSession("android-${profile.id}")

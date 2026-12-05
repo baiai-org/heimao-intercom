@@ -616,6 +616,7 @@ private fun copyToClipboard(context:android.content.Context,text:String) {
                 TextButton(onClick={manager.diagnosticText(p.id,"api/speaker_diag"){report=it}}){Text("声音诊断状态")}
                 TextButton(onClick={manager.diagnosticText(p.id,"api/speaker_hw"){report=it}}){Text("芯片配置")}}
         }
+        ServicePortsSection(manager,p,s,confirm)
         Section("APP 发话电平") {
             val level=s.microphoneLevel
             MicrophoneMeter(level)

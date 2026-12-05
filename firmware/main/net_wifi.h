@@ -115,6 +115,7 @@ typedef struct {
 void net_wifi_panel_snapshot(net_wifi_panel_t *panel);
 const char *net_wifi_mdns_state_name(net_wifi_mdns_state_t state);
 void net_wifi_name_changed(void);
+void net_wifi_ports_changed(void);
 int         net_wifi_rssi_dbm(void);  /* 0 when not connected */
 int         net_wifi_rssi_cached_dbm(void); /* nonblocking cached RSSI */
 const char *net_wifi_state_name(void);

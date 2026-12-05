@@ -40,6 +40,7 @@
 #include "channels.h"
 #include "channels.h"
 #include "net_http.h"
+#include "net_ports.h"
 #include "netcom.h"
 #include "voice_tail.h"
 #include "netp2pnet.h"
@@ -275,7 +276,9 @@ static void console_run_line(char *line)
                        net_wifi_ap_ip(), net_wifi_setup_ssid());
             }
             if (net_wifi_connected()) {
-                printf("  panel   : http://%s/   (same LAN)\n", net_wifi_ip());
+                printf("  panel   : http://%s:%u/  https://%s:%u/   (same LAN)\n",
+                       net_wifi_ip(), (unsigned)net_http_active_port(),
+                       net_wifi_ip(), (unsigned)net_http_active_https_port());
             }
             printf("  usage: wifi <ssid> <password> | wifi off | wifi setup | wifi ap off|on\n");
             return;
@@ -316,6 +319,48 @@ static void console_run_line(char *line)
         } else {
             printf("  wifi: failed to store credentials\n");
         }
+        return;
+    } else if (!strcmp(argv[0], "ports")) {
+        net_ports_cfg_t cur;
+        net_ports_get(&cur);
+        if (argc == 1) {
+            printf("  configured: http=%u https=%u p2p=%u\n",
+                   (unsigned)cur.http, (unsigned)cur.https, (unsigned)cur.p2p);
+            printf("  active    : http=%u https=%u%s\n",
+                   (unsigned)net_http_active_port(), (unsigned)net_http_active_https_port(),
+                   net_http_ap_port_fallback() ? " (AP fallback)" : "");
+            printf("  usage: ports | ports set <http> <https> [p2p] | ports reset\n");
+            return;
+        }
+        if (!strcmp(argv[1], "reset")) {
+            if (net_ports_reset() == ESP_OK) {
+                (void)net_http_sync_ports_async(200);
+                (void)netp2pnet_restart_if_running();
+                printf("  ports reset to defaults: http=80 https=443 p2p=54321\n");
+            } else {
+                printf("  ports reset failed\n");
+            }
+            return;
+        }
+        if (!strcmp(argv[1], "set") && argc >= 4) {
+            const long hp = strtol(argv[2], NULL, 10);
+            const long sp = strtol(argv[3], NULL, 10);
+            const long pp = (argc >= 5) ? strtol(argv[4], NULL, 10) : (long)cur.p2p;
+            if (hp < 1 || hp > 65535 || sp < 1 || sp > 65535 || pp < 1 || pp > 65535) {
+                printf("  ports: values must be in 1..65535\n");
+                return;
+            }
+            const char *verr = NULL;
+            if (net_ports_set((uint16_t)hp, (uint16_t)sp, (uint16_t)pp, &verr) != ESP_OK) {
+                printf("  ports set failed: %s\n", verr ? verr : "invalid");
+                return;
+            }
+            (void)net_http_sync_ports_async(200);
+            if ((uint16_t)pp != cur.p2p) { (void)netp2pnet_restart_if_running(); }
+            printf("  ports saved: http=%ld https=%ld p2p=%ld (restarting listeners)\n", hp, sp, pp);
+            return;
+        }
+        printf("  usage: ports | ports set <http> <https> [p2p] | ports reset\n");
         return;
     } else if (!strcmp(argv[0], "ntxgain")) {
         if (argc < 2) {
@@ -2139,12 +2184,15 @@ void app_main(void)
      * and the panel simply has no address.
      */
     channels_init(); /* Recover/check channel temporary files before HTTP writers exist. */
+    net_ports_init();
     const bool maintenance_ok = device_maintenance_init() == ESP_OK;
     const bool recovery_ok = net_wifi_start() == ESP_OK && net_http_start() == ESP_OK;
     if (recovery_ok) {
         if (net_wifi_connected()) {
-            printf("\n  web panel: http://%s/   (WiFi \"%s\")\n\n",
-                   net_wifi_ip(), net_wifi_ssid());
+            printf("\n  web panel: http://%s:%u/  https://%s:%u/   (WiFi \"%s\")\n\n",
+                   net_wifi_ip(), (unsigned)net_http_active_port(),
+                   net_wifi_ip(), (unsigned)net_http_active_https_port(),
+                   net_wifi_ssid());
         } else {
             printf("\n  web panel ready but WiFi is %s\n", net_wifi_state_name());
             printf("  set it with:  x wifi <ssid> <password>\n\n");

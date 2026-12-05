@@ -109,6 +109,7 @@ data class SessionView(
     val audioSid:Long=0,
     val audioTx:Long=0,
     val eqPresetsSupported:Boolean=false,
+    val customPortsSupported:Boolean=false,
     val txTimeoutSupported: Boolean? = null,
     val txTimeoutReadFailed: Boolean = false,
     val txTimeoutSaving: Boolean = false,

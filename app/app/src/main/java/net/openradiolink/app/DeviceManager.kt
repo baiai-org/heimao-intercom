@@ -185,6 +185,29 @@ class DeviceManager(private val context: Context) {
     fun pttUp(id: String, releasedByUser: Boolean=false) { slot.current?.takeIf{it.profile.id==id}?.cancelPress(drain=releasedByUser) }
     fun toggleListening(id: String)=action(id) { if(view.value.listening)stopListening() else if(!appInstallReserved)startListening() }
     fun saveDraft(id: String,key: String,value: String) { scope.launch { runCatching { store.draft(id,key,value) }.onFailure { message(it.message ?: "草稿保存失败") } } }
+    fun applyPortChange(profileId: String, previous: BoardPorts, result: PortApplyResult) {
+        scope.launch {
+            if (!result.restarting) {
+                message(if (result.p2pRestarted) "端口已保存，公网直连引擎已切换到新端口" else "端口配置已保存")
+                return@launch
+            }
+            val profile = store.profiles.value.firstOrNull { it.id == profileId } ?: return@launch
+            val currentEndpoint = profile.endpoint()
+            val migrated = PortRules.migrateEndpoint(currentEndpoint, previous, result.ports)
+            if (migrated != null) {
+                store.edit(profileId) { saved ->
+                    saved.copy(endpoints = saved.endpoints.map { if (it.id == currentEndpoint.id) migrated else it })
+                }
+                message("端口已切换，正在按新端口重新连接…")
+                delay(900)
+                if (desired == profileId || view.value.profileId == profileId) {
+                    connect(profileId, migrated.id)
+                }
+            } else {
+                message("手台本地端口已更新，请同步检查公网端口映射或反代配置")
+            }
+        }
+    }
     fun discover(enabled: Boolean) {
         discoveryForList=enabled
         if(enabled)discovery.start() else if(awaiting==null)discovery.stop()

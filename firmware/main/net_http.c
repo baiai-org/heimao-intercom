@@ -60,6 +60,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "net_wifi.h"
+#include "net_ports.h"
 #include "device_identity.h"
 #include "device_name.h"
 #include "device_maintenance.h"
@@ -832,16 +833,116 @@ static esp_err_t h_device(httpd_req_t *req)
 {
     device_name_t name; device_name_get(&name);
     char escaped[200]; json_escape_str(name.name, escaped, sizeof(escaped));
-    char reply[1500];
+    net_ports_cfg_t ports; net_ports_get(&ports);
+    char reply[1650];
     snprintf(reply, sizeof(reply),
         "{\"project\":\"" HM_PROJECT_NAME "\",\"device_name\":\"" HM_DEVICE_NAME "\","
         "\"panel_name\":\"" HM_PANEL_NAME "\",\"app_name\":\"" HM_APP_NAME "\","
         "\"device_id\":\"%s\",\"custom_name\":\"%s\",\"name_revision\":%lu,\"model\":\"ESP32-S3-N16R8\",\"firmware\":\"%s\",\"api_version\":2,"
         "\"capabilities\":{\"saved_wifi\":true,\"recovery_ms\":60000,\"control_lease\":true,"
-        "\"channels\":99,\"ota\":true,\"files\":true,\"audio\":true,\"json_settings\":true,\"audio_clients\":1,\"radio_activity\":1,\"setup_session\":1,\"custom_name\":1,\"maintenance\":2,\"peer_labels\":1,\"tail_activate\":1,\"tail_gain\":1,\"bridge_echo\":1,\"eq_presets\":1,\"tx_timeout\":1,\"network_endpoints\":1},"
+        "\"channels\":99,\"ota\":true,\"files\":true,\"audio\":true,\"json_settings\":true,\"audio_clients\":1,\"radio_activity\":1,\"setup_session\":1,\"custom_name\":1,\"maintenance\":2,\"peer_labels\":1,\"tail_activate\":1,\"tail_gain\":1,\"bridge_echo\":1,\"eq_presets\":1,\"tx_timeout\":1,\"network_endpoints\":1,\"custom_ports\":1},"
+        "\"ports\":{\"http\":%u,\"https\":%u,\"p2p\":%u,\"active_http\":%u,\"active_https\":%u,\"ap_fallback\":%s},"
         "\"audio\":{\"format\":\"pcm_s16le\",\"rate\":16000,\"channels\":1,\"websocket\":\"/ws/sdr\"},"
         "\"discovery\":{\"mdns\":\"_openradiolink._tcp\",\"gateway_udp\":54322}}",
-        device_identity_id(), escaped, (unsigned long)name.revision, esp_app_get_description()->version);
+        device_identity_id(), escaped, (unsigned long)name.revision, esp_app_get_description()->version,
+        (unsigned)ports.http, (unsigned)ports.https, (unsigned)ports.p2p,
+        (unsigned)net_http_active_port(), (unsigned)net_http_active_https_port(),
+        net_http_ap_port_fallback() ? "true" : "false");
+    return send_json(req, reply);
+}
+
+static bool json_port_field(const cJSON *body, const char *key, uint16_t *out, bool *present)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(body, key);
+    if (!item || cJSON_IsNull(item)) {
+        if (present) { *present = false; }
+        return true;
+    }
+    if (present) { *present = true; }
+    if (!cJSON_IsNumber(item) || floor(item->valuedouble) != item->valuedouble ||
+        item->valuedouble < 1.0 || item->valuedouble > 65535.0) {
+        return false;
+    }
+    *out = (uint16_t)item->valuedouble;
+    return true;
+}
+
+static esp_err_t h_ports(httpd_req_t *req)
+{
+    net_ports_cfg_t cur;
+    net_ports_get(&cur);
+    if (req->method == HTTP_GET) {
+        char reply[256];
+        snprintf(reply, sizeof(reply),
+            "{\"ok\":true,\"http\":%u,\"https\":%u,\"p2p\":%u,\"active_http\":%u,\"active_https\":%u,\"ap_fallback\":%s}",
+            (unsigned)cur.http, (unsigned)cur.https, (unsigned)cur.p2p,
+            (unsigned)net_http_active_port(), (unsigned)net_http_active_https_port(),
+            net_http_ap_port_fallback() ? "true" : "false");
+        return send_json(req, reply);
+    }
+
+    if (device_maintenance_writing() || device_maintenance_reboot_pending() || ptt_is_transmitting()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return send_result(req, false, "当前正在发射或维护中，请空闲后再修改端口");
+    }
+
+    cJSON *body = app_read_json(req);
+    if (!body) { return ESP_FAIL; }
+
+    const cJSON *reset = cJSON_GetObjectItemCaseSensitive(body, "reset");
+    uint16_t next_http = cur.http;
+    uint16_t next_https = cur.https;
+    uint16_t next_p2p = cur.p2p;
+    bool ok = true;
+
+    if (cJSON_IsBool(reset) && cJSON_IsTrue(reset)) {
+        next_http = NET_PORT_HTTP_DEFAULT;
+        next_https = NET_PORT_HTTPS_DEFAULT;
+        next_p2p = NET_PORT_P2P_DEFAULT;
+    } else {
+        bool p_http = false, p_https = false, p_p2p = false;
+        if (!json_port_field(body, "http", &next_http, &p_http) ||
+            !json_port_field(body, "https", &next_https, &p_https) ||
+            !json_port_field(body, "p2p", &next_p2p, &p_p2p)) {
+            ok = false;
+        }
+    }
+    cJSON_Delete(body);
+
+    if (!ok) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return send_result(req, false, "端口须为 1–65535 的整数");
+    }
+
+    const char *verr = NULL;
+    const esp_err_t serr = net_ports_set(next_http, next_https, next_p2p, &verr);
+    if (serr != ESP_OK) {
+        httpd_resp_set_status(req, serr == ESP_ERR_INVALID_ARG ? "400 Bad Request" : "500 Internal Server Error");
+        return send_result(req, false, verr ? verr : esp_err_to_name(serr));
+    }
+
+    const bool p2p_changed = (next_p2p != cur.p2p);
+    bool p2p_restarted = false;
+    if (p2p_changed) {
+        p2p_restarted = netp2pnet_restart_if_running();
+    }
+
+    const bool ap_only = net_wifi_setup_ap_active() && !net_wifi_connected();
+    const uint16_t want_http = ap_only ? NET_PORT_HTTP_DEFAULT : next_http;
+    const uint16_t want_https = ap_only ? NET_PORT_HTTPS_DEFAULT : next_https;
+    const bool restarting = (want_http != net_http_active_port()) || (want_https != net_http_active_https_port());
+    if (restarting) {
+        (void)net_http_sync_ports_async(400);
+    }
+
+    char reply[320];
+    snprintf(reply, sizeof(reply),
+        "{\"ok\":true,\"http\":%u,\"https\":%u,\"p2p\":%u,"
+        "\"active_http\":%u,\"active_https\":%u,\"ap_fallback\":%s,"
+        "\"restarting\":%s,\"p2p_restarted\":%s}",
+        (unsigned)next_http, (unsigned)next_https, (unsigned)next_p2p,
+        (unsigned)want_http, (unsigned)want_https, ap_only ? "true" : "false",
+        restarting ? "true" : "false", p2p_restarted ? "true" : "false");
     return send_json(req, reply);
 }
 
@@ -1153,7 +1254,7 @@ static esp_err_t h_index(httpd_req_t *req)
     char host[96], location[64];
     if (req->user_ctx == NULL && s_https_ready &&
         net_wifi_connected() && !net_wifi_setup_ap_active() &&
-        panel_https_location(panel.ip, location, sizeof(location))) {
+        panel_https_location_port(panel.ip, net_http_active_https_port(), location, sizeof(location))) {
         httpd_resp_set_status(req, "302 Found");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
         httpd_resp_set_hdr(req, "Location", location);
@@ -1167,8 +1268,10 @@ static esp_err_t h_index(httpd_req_t *req)
      */
     if (net_wifi_connected() && !net_wifi_setup_ap_active() &&
         httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK &&
-        panel_address_location(host, panel.advertised, panel.ip,
-                               req->user_ctx != NULL, location, sizeof(location))) {
+        panel_address_location_port(host, panel.advertised, panel.ip,
+                                    req->user_ctx != NULL,
+                                    req->user_ctx != NULL ? net_http_active_https_port() : net_http_active_port(),
+                                    location, sizeof(location))) {
         httpd_resp_set_status(req, "302 Found");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
         httpd_resp_set_hdr(req, "Location", location);
@@ -1880,7 +1983,8 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"p2p\":{\"en\":%u,\"delay_ms\":%lu,\"dur_ms\":%lu},"
         "\"relay\":{\"en\":%u,\"delay_ms\":%lu,\"dur_ms\":%lu},"
         "\"state\":\"%s\",\"remaining_ms\":%lu,\"last\":%s},"
-        "\"tail\":%s",
+        "\"tail\":%s,"
+        "\"ports\":{\"http\":%u,\"https\":%u,\"p2p\":%u,\"active_http\":%u,\"active_https\":%u,\"ap_fallback\":%s}",
         device_identity_id(), esc_name, (unsigned long)name.revision,
         app->version, app->date, app->time, app_sha,
         tx_timeout_seconds(), tx_timeout_in_use(br_rx.open) ? "true" : "false",
@@ -1950,7 +2054,10 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned)be.p2p.enabled, (unsigned long)be.p2p.delay_ms, (unsigned long)be.p2p.duration_ms,
         (unsigned)be.relay.enabled, (unsigned long)be.relay.delay_ms, (unsigned long)be.relay.duration_ms,
         bridge_echo_state_name(be.state), (unsigned long)be.remaining_ms, echo_event,
-        tail_info);
+        tail_info,
+        (unsigned)net_ports_http(), (unsigned)net_ports_https(), (unsigned)net_ports_p2p(),
+        (unsigned)net_http_active_port(), (unsigned)net_http_active_https_port(),
+        net_http_ap_port_fallback() ? "true" : "false");
 
     /* v0.4 front panel: the four remappable key actions plus the live LED and
      * key state, so the panel can show what the hardware is doing.  Tiny (four
@@ -3658,6 +3765,8 @@ static const httpd_uri_t s_routes[] = {
     { .uri = "/brand.js", .method = HTTP_GET, .handler = h_brand_script },
     { .uri = "/app-control.js", .method = HTTP_GET, .handler = h_control_script },
     { .uri = "/api/device", .method = HTTP_GET, .handler = h_device },
+    { .uri = "/api/ports", .method = HTTP_GET, .handler = h_ports },
+    { .uri = "/api/ports", .method = HTTP_POST, .handler = h_ports },
     { .uri = "/api/device/name", .method = HTTP_POST, .handler = h_device_name },
     { .uri = "/device-name.js", .method = HTTP_GET, .handler = h_device_name_script },
     { .uri = "/rx-guard.js", .method = HTTP_GET, .handler = h_rx_guard_script },
@@ -3716,7 +3825,7 @@ static const char s_https_panel_context;
 static bool route_needs_control(const httpd_uri_t *route, httpd_req_t *req)
 {
     if (route->handler == h_rf_denoise || route->handler == eq_presets_http) { return req->method == HTTP_POST; }
-    if (route->handler == maintenance_http || route->handler == release_update_http) { return req->method == HTTP_POST; }
+    if (route->handler == maintenance_http || route->handler == release_update_http || route->handler == h_ports) { return req->method == HTTP_POST; }
     if (route->handler == peer_labels_http) { return true; }
     if (route->handler == h_wifi) { return route->method == HTTP_POST; }
     if (route->handler == h_scan) { return query_int(req, "force", 0, NULL) != 0; }
@@ -3788,113 +3897,55 @@ static void register_routes(httpd_handle_t server, bool secure)
     (void)httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, h_404);
 }
 
-esp_err_t net_http_start(void)
+static SemaphoreHandle_t s_http_lifecycle_mux = NULL;
+static atomic_uint_least16_t s_active_http_port = NET_PORT_HTTP_DEFAULT;
+static atomic_uint_least16_t s_active_https_port = NET_PORT_HTTPS_DEFAULT;
+static atomic_bool s_ap_port_fallback = false;
+static atomic_bool s_port_sync_running = false;
+static atomic_bool s_http_shutting_down = false;
+static bool s_http_bootstrapped = false;
+
+uint16_t net_http_active_port(void)
 {
-    heap_caps_register_failed_alloc_callback(http_alloc_failed);
-    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_event_handler_register(ESP_HTTPS_SERVER_EVENT, ESP_EVENT_ANY_ID, http_https_event, NULL));
-    /* Initialise SDR's static control locks before either HTTP server runs. */
-    sdr_init();
-    device_identity_init();
-    radio_activity_init();
-    audio_spectrum_init();
-    ESP_RETURN_ON_ERROR(app_control_init(revoke_phone_control), TAG, "control lease init");
-    /*
-     * One mutex for the shared SDR buffers (see s_sdr_pcm): the WebSocket
-     * handler and the iOS HTTP poller use them from different httpd tasks, and
-     * there are two servers (plain + TLS) running the same route table.
-     */
-    if (!s_sdr_buf_mux) {
-        s_sdr_buf_mux = xSemaphoreCreateMutex();
-        if (!s_sdr_buf_mux) {
-            ESP_LOGW(TAG, "SDR buffer mutex alloc failed -- SDR audio not serialised");
-        }
-    }
-
-    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    /*
-     * A browser opens several connections at once.  With the default
-     * lru_purge_enable = false, once max_open_sockets is reached the server
-     * simply stops accepting and the panel appears to hang; purging the least
-     * recently used session is what keeps it responsive.
-     */
-    config.lru_purge_enable  = true;
-    /*
-     * Keep-alive is essential, not an optimisation: a TLS handshake on this
-     * board costs ~470 ms while a request on an established connection costs
-     * ~22 ms.  With the IDF default (keep_alive_enable = false) every request
-     * of the panel's polling reopened the connection, which no client can keep
-     * up with -- on iOS that showed up as choppy receive audio and microphone
-     * audio that never got through.
-     */
-    config.keep_alive_enable       = true;
-    config.keep_alive_idle = 30;
-    config.keep_alive_interval     = 3;
-    config.keep_alive_count        = 3;
-    config.core_id           = 0;      /* keep HTTP off Core 1 audio/Opus/denoise tasks */
-    config.task_priority     = 6;      /* Core 0 below wifi(23)/sys_evt(20)/tiT(18), above mqtt_task(5) */
-    config.stack_size        = 10240;  /* h_status JSON + the OTA/WS handlers */
-    config.max_uri_handlers  = sizeof(s_routes) / sizeof(s_routes[0]) + 2;
-    config.max_open_sockets  = 9;      /* a browser tab holds 2-3 with keep-alive */
-    config.recv_wait_timeout = 5;
-    config.send_wait_timeout = 5;
-
-    httpd_handle_t server = NULL;
-    const esp_err_t err = httpd_start(&server, &config);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "httpd_start: %s", esp_err_to_name(err));
-        return err;
-    }
-    s_plain_handle = server;
-    register_routes(server, false);
-
-    /*
-     * HTTPS on 443, same panel and API.  Only the microphone (SDR) actually
-     * requires it -- browsers hand out navigator.mediaDevices exclusively to
-     * secure contexts -- but serving the whole panel there costs nothing extra
-     * now that the certificate is embedded, and it keeps wss:// same-origin.
-     */
-    httpd_ssl_config_t scfg = HTTPD_SSL_CONFIG_DEFAULT();
-    scfg.servercert    = servercert_pem_start;
-    scfg.servercert_len = strlen((const char *)servercert_pem_start) + 1;
-    scfg.prvtkey_pem   = serverkey_pem_start;
-    scfg.prvtkey_len   = strlen((const char *)serverkey_pem_start) + 1;
-    scfg.session_tickets = true;
-    scfg.httpd.lru_purge_enable  = true;
-    scfg.httpd.keep_alive_enable       = true;
-    scfg.httpd.keep_alive_idle = 30;
-    scfg.httpd.keep_alive_interval     = 3;
-    scfg.httpd.keep_alive_count        = 3;
-    scfg.httpd.core_id           = 0;  /* keep HTTPS off Core 1 audio/Opus/denoise tasks */
-    scfg.httpd.task_priority     = 6;  /* Core 0 below wifi(23)/sys_evt(20)/tiT(18), above mqtt_task(5) */
-    scfg.httpd.stack_size        = 10240;
-    scfg.httpd.max_uri_handlers  = sizeof(s_routes) / sizeof(s_routes[0]) + 2;
-    scfg.httpd.max_open_sockets  = 8;   /* mbedTLS buffers live in PSRAM; 8 slots
-                                         * avoid 5-socket LRU thrashing when a
-                                         * browser pool, WS audio and a second
-                                         * tab/APP coexist. */
-    scfg.httpd.recv_wait_timeout = 5;
-    scfg.httpd.send_wait_timeout = 5;
-
-    httpd_handle_t tls = NULL;
-    const esp_err_t terr = httpd_ssl_start(&tls, &scfg);
-    if (terr == ESP_OK) {
-        s_tls_handle = tls;
-        register_routes(tls, true);
-        s_https_ready = true;
-    } else {
-        ESP_LOGW(TAG, "https start failed: %s (SDR mic needs https)",
-                 esp_err_to_name(terr));
-    }
-
-    s_prev_vprintf = esp_log_set_vprintf(logtail_vprintf);
-
-    const esp_app_desc_t *app = esp_app_get_description();
-    ESP_LOGI(TAG, "panel ready: http://<ip>/ and https://<ip>/ (build %s)",
-             app ? app->version : "?");
-    return ESP_OK;
+    return (uint16_t)atomic_load(&s_active_http_port);
 }
 
-void net_http_shutdown(void)
+uint16_t net_http_active_https_port(void)
+{
+    return (uint16_t)atomic_load(&s_active_https_port);
+}
+
+bool net_http_ap_port_fallback(void)
+{
+    return atomic_load(&s_ap_port_fallback);
+}
+
+static void desired_http_ports(uint16_t *http_out, uint16_t *https_out, bool *ap_fallback_out)
+{
+    const bool ap_only = net_wifi_setup_ap_active() && !net_wifi_connected();
+    if (ap_fallback_out) { *ap_fallback_out = ap_only; }
+    if (ap_only) {
+        *http_out = NET_PORT_HTTP_DEFAULT;
+        *https_out = NET_PORT_HTTPS_DEFAULT;
+        return;
+    }
+    net_ports_cfg_t cfg;
+    net_ports_get(&cfg);
+    *http_out = cfg.http;
+    *https_out = cfg.https;
+}
+
+static uint16_t pick_ctrl_port(uint16_t base, uint16_t avoid_a, uint16_t avoid_b, uint16_t avoid_c)
+{
+    uint16_t p = base;
+    for (int i = 0; i < 8; ++i) {
+        if (p != avoid_a && p != avoid_b && p != avoid_c) { return p; }
+        p = (p == 65535u) ? 32768u : (uint16_t)(p + 1u);
+    }
+    return base;
+}
+
+static void stop_listeners_locked(void)
 {
     if (s_tls_handle) {
         httpd_handle_t tls = s_tls_handle;
@@ -3906,5 +3957,202 @@ void net_http_shutdown(void)
         httpd_handle_t plain = s_plain_handle;
         s_plain_handle = NULL;
         (void)httpd_stop(plain);
+    }
+}
+
+static esp_err_t start_listeners_locked(uint16_t http_port, uint16_t https_port, bool ap_fallback)
+{
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.server_port       = http_port;
+    config.ctrl_port         = pick_ctrl_port(config.ctrl_port, http_port, https_port, 0);
+    config.lru_purge_enable  = true;
+    config.keep_alive_enable = true;
+    config.keep_alive_idle   = 30;
+    config.keep_alive_interval = 3;
+    config.keep_alive_count  = 3;
+    config.core_id           = 0;      /* keep HTTP off Core 1 audio/Opus/denoise tasks */
+    config.task_priority     = 6;      /* Core 0 below wifi(23)/sys_evt(20)/tiT(18), above mqtt_task(5) */
+    config.stack_size        = 10240;  /* h_status JSON + the OTA/WS handlers */
+    config.max_uri_handlers  = sizeof(s_routes) / sizeof(s_routes[0]) + 2;
+    config.max_open_sockets  = 9;      /* a browser tab holds 2-3 with keep-alive */
+    config.recv_wait_timeout = 5;
+    config.send_wait_timeout = 5;
+
+    httpd_handle_t server = NULL;
+    const esp_err_t err = httpd_start(&server, &config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "httpd_start(%u): %s", (unsigned)http_port, esp_err_to_name(err));
+        return err;
+    }
+    s_plain_handle = server;
+    register_routes(server, false);
+
+    httpd_ssl_config_t scfg = HTTPD_SSL_CONFIG_DEFAULT();
+    scfg.port_secure         = https_port;
+    scfg.port_insecure       = http_port;
+    scfg.httpd.ctrl_port     = pick_ctrl_port(scfg.httpd.ctrl_port, http_port, https_port, config.ctrl_port);
+    scfg.servercert          = servercert_pem_start;
+    scfg.servercert_len      = strlen((const char *)servercert_pem_start) + 1;
+    scfg.prvtkey_pem         = serverkey_pem_start;
+    scfg.prvtkey_len         = strlen((const char *)serverkey_pem_start) + 1;
+    scfg.session_tickets     = true;
+    scfg.httpd.lru_purge_enable  = true;
+    scfg.httpd.keep_alive_enable = true;
+    scfg.httpd.keep_alive_idle   = 30;
+    scfg.httpd.keep_alive_interval = 3;
+    scfg.httpd.keep_alive_count  = 3;
+    scfg.httpd.core_id           = 0;
+    scfg.httpd.task_priority     = 6;
+    scfg.httpd.stack_size        = 10240;
+    scfg.httpd.max_uri_handlers  = sizeof(s_routes) / sizeof(s_routes[0]) + 2;
+    scfg.httpd.max_open_sockets  = 8;
+    scfg.httpd.recv_wait_timeout = 5;
+    scfg.httpd.send_wait_timeout = 5;
+
+    httpd_handle_t tls = NULL;
+    const esp_err_t terr = httpd_ssl_start(&tls, &scfg);
+    if (terr == ESP_OK) {
+        s_tls_handle = tls;
+        register_routes(tls, true);
+        s_https_ready = true;
+    } else {
+        ESP_LOGW(TAG, "https start(%u) failed: %s (SDR mic needs https)",
+                 (unsigned)https_port, esp_err_to_name(terr));
+    }
+
+    atomic_store(&s_active_http_port, http_port);
+    atomic_store(&s_active_https_port, https_port);
+    atomic_store(&s_ap_port_fallback, ap_fallback);
+    ESP_LOGI(TAG, "panel listeners ready: http:%u https:%u%s",
+             (unsigned)http_port, (unsigned)https_port,
+             ap_fallback ? " (AP fallback)" : "");
+    return ESP_OK;
+}
+
+static void port_sync_task(void *arg)
+{
+    const uint32_t delay_ms = (uint32_t)(uintptr_t)arg;
+    if (delay_ms > 0) {
+        vTaskDelay(pdMS_TO_TICKS(delay_ms));
+    }
+    if (!atomic_load(&s_http_shutting_down) && s_http_lifecycle_mux &&
+        xSemaphoreTake(s_http_lifecycle_mux, pdMS_TO_TICKS(5000)) == pdTRUE) {
+        if (!atomic_load(&s_http_shutting_down) && s_http_bootstrapped) {
+            uint16_t want_http = NET_PORT_HTTP_DEFAULT;
+            uint16_t want_https = NET_PORT_HTTPS_DEFAULT;
+            bool ap_fb = false;
+            desired_http_ports(&want_http, &want_https, &ap_fb);
+
+            const uint16_t prev_http = net_http_active_port();
+            const uint16_t prev_https = net_http_active_https_port();
+            const bool prev_fb = net_http_ap_port_fallback();
+
+            if (want_http != prev_http || want_https != prev_https) {
+                ESP_LOGI(TAG, "restarting HTTP(S) listeners: %u/%u -> %u/%u",
+                         (unsigned)prev_http, (unsigned)prev_https,
+                         (unsigned)want_http, (unsigned)want_https);
+                stop_listeners_locked();
+                vTaskDelay(pdMS_TO_TICKS(80));
+                if (start_listeners_locked(want_http, want_https, ap_fb) != ESP_OK) {
+                    ESP_LOGE(TAG, "listener restart failed on %u/%u; rolling back to %u/%u",
+                             (unsigned)want_http, (unsigned)want_https,
+                             (unsigned)prev_http, (unsigned)prev_https);
+                    (void)start_listeners_locked(prev_http, prev_https, prev_fb);
+                }
+                net_wifi_ports_changed();
+            } else if (ap_fb != prev_fb) {
+                atomic_store(&s_ap_port_fallback, ap_fb);
+            }
+        }
+        xSemaphoreGive(s_http_lifecycle_mux);
+    }
+    atomic_store(&s_port_sync_running, false);
+    vTaskDelete(NULL);
+}
+
+esp_err_t net_http_sync_ports_async(uint32_t delay_ms)
+{
+    if (!s_http_bootstrapped || atomic_load(&s_http_shutting_down)) {
+        return ESP_OK;
+    }
+    uint16_t want_http = NET_PORT_HTTP_DEFAULT;
+    uint16_t want_https = NET_PORT_HTTPS_DEFAULT;
+    bool ap_fb = false;
+    desired_http_ports(&want_http, &want_https, &ap_fb);
+    if (want_http == net_http_active_port() && want_https == net_http_active_https_port()) {
+        atomic_store(&s_ap_port_fallback, ap_fb);
+        return ESP_OK;
+    }
+    bool expected = false;
+    if (!atomic_compare_exchange_strong(&s_port_sync_running, &expected, true)) {
+        return ESP_OK;
+    }
+    if (xTaskCreatePinnedToCore(port_sync_task, "http_ports", 4096,
+                                (void *)(uintptr_t)delay_ms, 5, NULL, 0) != pdPASS) {
+        atomic_store(&s_port_sync_running, false);
+        ESP_LOGE(TAG, "failed to create port sync task");
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+esp_err_t net_http_start(void)
+{
+    if (!s_http_lifecycle_mux) {
+        s_http_lifecycle_mux = xSemaphoreCreateMutex();
+        if (!s_http_lifecycle_mux) { return ESP_ERR_NO_MEM; }
+    }
+    atomic_store(&s_http_shutting_down, false);
+    if (!s_http_bootstrapped) {
+        heap_caps_register_failed_alloc_callback(http_alloc_failed);
+        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_event_handler_register(ESP_HTTPS_SERVER_EVENT, ESP_EVENT_ANY_ID, http_https_event, NULL));
+        /* Initialise SDR's static control locks before either HTTP server runs. */
+        sdr_init();
+        device_identity_init();
+        radio_activity_init();
+        audio_spectrum_init();
+        ESP_RETURN_ON_ERROR(app_control_init(revoke_phone_control), TAG, "control lease init");
+        if (!s_sdr_buf_mux) {
+            s_sdr_buf_mux = xSemaphoreCreateMutex();
+            if (!s_sdr_buf_mux) {
+                ESP_LOGW(TAG, "SDR buffer mutex alloc failed -- SDR audio not serialised");
+            }
+        }
+    }
+
+    uint16_t want_http = NET_PORT_HTTP_DEFAULT;
+    uint16_t want_https = NET_PORT_HTTPS_DEFAULT;
+    bool ap_fb = false;
+    desired_http_ports(&want_http, &want_https, &ap_fb);
+
+    xSemaphoreTake(s_http_lifecycle_mux, portMAX_DELAY);
+    esp_err_t err = start_listeners_locked(want_http, want_https, ap_fb);
+    if (err != ESP_OK && (want_http != NET_PORT_HTTP_DEFAULT || want_https != NET_PORT_HTTPS_DEFAULT)) {
+        ESP_LOGW(TAG, "falling back to default ports 80/443");
+        err = start_listeners_locked(NET_PORT_HTTP_DEFAULT, NET_PORT_HTTPS_DEFAULT, ap_fb);
+    }
+    if (err == ESP_OK && !s_http_bootstrapped) {
+        s_http_bootstrapped = true;
+        s_prev_vprintf = esp_log_set_vprintf(logtail_vprintf);
+    }
+    xSemaphoreGive(s_http_lifecycle_mux);
+    if (err != ESP_OK) { return err; }
+
+    net_wifi_ports_changed();
+    const esp_app_desc_t *app = esp_app_get_description();
+    ESP_LOGI(TAG, "panel ready: http://<ip>:%u/ and https://<ip>:%u/ (build %s)",
+             (unsigned)net_http_active_port(), (unsigned)net_http_active_https_port(),
+             app ? app->version : "?");
+    return ESP_OK;
+}
+
+void net_http_shutdown(void)
+{
+    atomic_store(&s_http_shutting_down, true);
+    if (s_http_lifecycle_mux && xSemaphoreTake(s_http_lifecycle_mux, pdMS_TO_TICKS(5000)) == pdTRUE) {
+        stop_listeners_locked();
+        xSemaphoreGive(s_http_lifecycle_mux);
+    } else {
+        stop_listeners_locked();
     }
 }

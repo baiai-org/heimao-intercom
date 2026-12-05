@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,36 +24,56 @@ static inline bool panel_ip_address_ok(const char *ip)
 /* Canonical HTTPS entry for the panel: always this board's own address, never
  * a client-supplied host, so a plain-HTTP visit cannot bounce a client to an
  * attacker-chosen name. */
-static inline bool panel_https_location(const char *ip, char *out, size_t cap)
+static inline bool panel_https_location_port(const char *ip, uint16_t https_port,
+                                             char *out, size_t cap)
 {
     if (!out || !cap) { return false; }
     out[0] = '\0';
     if (!panel_ip_address_ok(ip)) { return false; }
-    /* Copied by length, not printed: a short caller buffer must fail here,
-     * and a constant ip/cap pair must not trip -Wformat-truncation. */
-    const size_t len = strlen(ip);
-    if (cap < 8 + len + 2) { return false; }
-    memcpy(out, "https://", 8);
-    memcpy(out + 8, ip, len);
-    out[8 + len] = '/';
-    out[9 + len] = '\0';
+    const uint16_t eff = https_port ? https_port : 443u;
+    int size;
+    if (eff == 443u) {
+        const size_t len = strlen(ip);
+        if (cap < 8 + len + 2) { return false; }
+        memcpy(out, "https://", 8);
+        memcpy(out + 8, ip, len);
+        out[8 + len] = '/';
+        out[9 + len] = '\0';
+        return true;
+    }
+    size = snprintf(out, cap, "https://%s:%u/", ip, (unsigned)eff);
+    if (size < 0 || (size_t)size >= cap) { out[0] = '\0'; return false; }
     return true;
 }
 
-static inline bool panel_address_location(const char *host, const char *name,
-                                          const char *ip, bool secure,
-                                          char *out, size_t cap)
+static inline bool panel_https_location(const char *ip, char *out, size_t cap)
+{
+    return panel_https_location_port(ip, 443u, out, cap);
+}
+
+static inline bool panel_address_location_port(const char *host, const char *name,
+                                               const char *ip, bool secure,
+                                               uint16_t port, char *out, size_t cap)
 {
     if (!out || !cap) { return false; }
     out[0] = '\0';
     if (!host || !name || !ip || !name[0] || strlen(name) > 63) { return false; }
 
-    /* Only our exact advertised .local name, with an optional standard port.
+    const uint16_t def_port = secure ? 443u : 80u;
+    const uint16_t eff = port ? port : def_port;
+
+    /* Only our exact advertised .local name, with the expected port.
      * IP literals, provisioning addresses and reverse-proxy hosts stay intact.
      */
-    const char *port = strchr(host, ':');
-    if (port && strcmp(port, secure ? ":443" : ":80")) { return false; }
-    size_t len = port ? (size_t)(port - host) : strlen(host);
+    const char *colon = strchr(host, ':');
+    if (eff == def_port) {
+        if (colon && strcmp(colon, secure ? ":443" : ":80")) { return false; }
+    } else {
+        char expected_port[8];
+        snprintf(expected_port, sizeof(expected_port), ":%u", (unsigned)eff);
+        if (!colon || strcmp(colon, expected_port)) { return false; }
+    }
+    size_t len = colon ? (size_t)(colon - host) : strlen(host);
     if (len && host[len - 1] == '.') { --len; }
     char expected[70];
     const int n = snprintf(expected, sizeof(expected), "%s.local", name);
@@ -64,7 +85,19 @@ static inline bool panel_address_location(const char *host, const char *name,
     }
 
     if (!panel_ip_address_ok(ip)) { return false; }
-    const int size = snprintf(out, cap, "%s://%s/", secure ? "https" : "http", ip);
+    int size;
+    if (eff == def_port) {
+        size = snprintf(out, cap, "%s://%s/", secure ? "https" : "http", ip);
+    } else {
+        size = snprintf(out, cap, "%s://%s:%u/", secure ? "https" : "http", ip, (unsigned)eff);
+    }
     if (size < 0 || (size_t)size >= cap) { out[0] = '\0'; return false; }
     return true;
+}
+
+static inline bool panel_address_location(const char *host, const char *name,
+                                          const char *ip, bool secure,
+                                          char *out, size_t cap)
+{
+    return panel_address_location_port(host, name, ip, secure, secure ? 443u : 80u, out, cap);
 }

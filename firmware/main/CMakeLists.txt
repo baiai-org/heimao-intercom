@@ -56,6 +56,7 @@ idf_component_register(
         "control_lease.c"
         "app_control.c"
         "net_http.c"
+        "net_ports.c"
         "netcom.c"
         "net_endpoint.c"
         "audio_spectrum.c"

@@ -19,6 +19,7 @@ extern "C" {
 
 /* Register the NET-P2P engine; must run before netcom_init(). */
 void netp2pnet_init(void);
+bool netp2pnet_restart_if_running(void);
 uint32_t netp2pnet_tx_qdrop(void);
 
 /*
