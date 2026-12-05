@@ -73,6 +73,13 @@ CONFIG_HTTPD_WS_SUPPORT=y
 # + mDNS: the default 10 is not enough and accept() starts failing with ENFILE.
 CONFIG_LWIP_MAX_SOCKETS=24
 
+# ---- lwip: IPv6 multi-prefix & stateless DHCPv6 ------------------------------
+# Slot 0 is link-local; routers often advertise ULA + GUA and rotate prefixes
+# on PPPoE/DHCPv6-PD renewal. 6 slots prevent nd6.c from dropping new prefixes.
+CONFIG_LWIP_IPV6_NUM_ADDRESSES=6
+CONFIG_LWIP_IPV6_DHCP6=y
+CONFIG_LWIP_IPV6_RDNSS_MAX_DNS_SERVERS=2
+
 # ---- mbedtls: HTTPS request records -----------------------------------------
 # The panel also accepts raw WAV/MP3 uploads over HTTPS.  Browsers may put the
 # request headers and body into a standard 16 KiB TLS application record, so

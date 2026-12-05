@@ -51,6 +51,41 @@ static inline bool panel_https_location(const char *ip, char *out, size_t cap)
     return panel_https_location_port(ip, 443u, out, cap);
 }
 
+/* Basic syntax guard for a canonical IPv6 literal placed into a Location header. */
+static inline bool panel_ip6_address_ok(const char *ip6)
+{
+    if (!ip6 || !*ip6) { return false; }
+    const size_t len = strlen(ip6);
+    if (len < 2 || len > 45) { return false; }
+    bool has_colon = false;
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char c = (unsigned char)ip6[i];
+        if (c == ':') { has_colon = true; continue; }
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '.') {
+            continue;
+        }
+        return false;
+    }
+    return has_colon;
+}
+
+static inline bool panel_https_location_ip6_port(const char *ip6, uint16_t https_port,
+                                                 char *out, size_t cap)
+{
+    if (!out || !cap) { return false; }
+    out[0] = '\0';
+    if (!panel_ip6_address_ok(ip6)) { return false; }
+    const uint16_t eff = https_port ? https_port : 443u;
+    int size;
+    if (eff == 443u) {
+        size = snprintf(out, cap, "https://[%s]/", ip6);
+    } else {
+        size = snprintf(out, cap, "https://[%s]:%u/", ip6, (unsigned)eff);
+    }
+    if (size < 0 || (size_t)size >= cap) { out[0] = '\0'; return false; }
+    return true;
+}
+
 static inline bool panel_address_location_port(const char *host, const char *name,
                                                const char *ip, bool secure,
                                                uint16_t port, char *out, size_t cap)

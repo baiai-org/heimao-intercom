@@ -976,6 +976,25 @@ static bool setup_local_address(httpd_req_t *req)
     return false;
 }
 
+static bool req_is_native_ipv6(httpd_req_t *req)
+{
+#if CONFIG_LWIP_IPV6
+    struct sockaddr_storage local = {0};
+    socklen_t size = sizeof(local);
+    if (getsockname(httpd_req_to_sockfd(req), (struct sockaddr *)&local, &size) != 0) {
+        return false;
+    }
+    if (local.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *)&local;
+        const uint8_t mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+        return memcmp(v6->sin6_addr.s6_addr, mapped, sizeof(mapped)) != 0;
+    }
+#else
+    (void)req;
+#endif
+    return false;
+}
+
 static esp_err_t h_setup_session(httpd_req_t *req)
 {
     char device[64] = {0};
@@ -1251,14 +1270,23 @@ static esp_err_t h_index(httpd_req_t *req)
      * redirect once TLS is actually listening, or the panel would vanish. */
     net_wifi_panel_t panel;
     net_wifi_panel_snapshot(&panel);
-    char host[96], location[64];
+    char host[96], location[80];
     if (req->user_ctx == NULL && s_https_ready &&
-        net_wifi_connected() && !net_wifi_setup_ap_active() &&
-        panel_https_location_port(panel.ip, net_http_active_https_port(), location, sizeof(location))) {
-        httpd_resp_set_status(req, "302 Found");
-        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-        httpd_resp_set_hdr(req, "Location", location);
-        return httpd_resp_send(req, NULL, 0);
+        net_wifi_connected() && !net_wifi_setup_ap_active()) {
+        const uint16_t https_port = net_http_active_https_port();
+        bool have_loc = false;
+        if (req_is_native_ipv6(req) && panel.ip6[0]) {
+            have_loc = panel_https_location_ip6_port(panel.ip6, https_port, location, sizeof(location));
+        }
+        if (!have_loc) {
+            have_loc = panel_https_location_port(panel.ip, https_port, location, sizeof(location));
+        }
+        if (have_loc) {
+            httpd_resp_set_status(req, "302 Found");
+            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+            httpd_resp_set_hdr(req, "Location", location);
+            return httpd_resp_send(req, NULL, 0);
+        }
     }
     /* Use mDNS for discovery, then keep the page, API and SDR on one IP
      * origin. Some clients load .local HTML but reject its first fetches until
@@ -1907,8 +1935,6 @@ static esp_err_t h_status(httpd_req_t *req)
     char esc_ssid[100], esc_ap_ssid[100], esc_host[100], esc_mdns_host[100];
     char broker[NET_ENDPOINT_SIZE], esc_diag[256], esc_br_name[80], esc_user[80];
     json_escape_str(net_wifi_ssid(), esc_ssid, sizeof(esc_ssid));
-    char ip6all[192] = "[]";
-    (void)net_wifi_ip6_json(ip6all, sizeof(ip6all));
     json_escape_str(net_wifi_setup_ssid(), esc_ap_ssid, sizeof(esc_ap_ssid));
     net_wifi_panel_t panel;
     net_wifi_panel_snapshot(&panel);
@@ -1934,19 +1960,24 @@ static esp_err_t h_status(httpd_req_t *req)
     /* HTTP and HTTPS run concurrently. Keep the growing JSON response off
      * their fixed task stacks, with a separate PSRAM allocation per request. */
     /* Keep base diagnostics plus every IPv6 peer row; storage is PSRAM, not stack. */
-    enum { STATUS_JSON_SIZE = 7168 + NETP2PNET_STATUS_RESERVE };
+    enum { STATUS_JSON_SIZE = 7168 + NETP2PNET_STATUS_RESERVE, IP6ALL_SIZE = 384 };
     char *buf = heap_caps_malloc(STATUS_JSON_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) {
+    char *ip6all = heap_caps_malloc(IP6ALL_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf || !ip6all) {
+        free(buf);
+        free(ip6all);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
                                    "status buffer allocation failed");
     }
+    strcpy(ip6all, "[]");
+    (void)net_wifi_ip6_json(ip6all, IP6ALL_SIZE);
     snprintf(buf, STATUS_JSON_SIZE,
         "{"
         "\"device_id\":\"%s\",\"custom_name\":\"%s\",\"name_revision\":%lu,"
         "\"build\":{\"version\":\"%s\",\"date\":\"%s\",\"time\":\"%s\",\"sha256\":\"%s\"},"
         "\"tx_timeout_s\":%u,\"tx_timeout_busy\":%s,\"tx_timeout_maintenance\":%s,"
         "\"rst\":\"%s\","
-        "\"wifi\":{\"connected\":%s,\"ip\":\"%s\",\"ip6\":\"%s\",\"ip6all\":%s,\"ssid\":\"%s\","
+        "\"wifi\":{\"connected\":%s,\"ip\":\"%s\",\"ip6\":\"%s\",\"ip6_global\":%s,\"ip6all\":%s,\"ssid\":\"%s\","
         "\"state\":\"%s\",\"rssi\":%d,"
         "\"disc\":%u,\"disc_reason\":%d,\"disc_age_s\":%lld,"
         "\"ap\":%s,\"ap_ip\":\"%s\",\"ap_ssid\":\"%s\",\"host\":\"%s\",\"mdns_host\":\"%s\",\"mdns_state\":\"%s\"},"
@@ -1991,7 +2022,7 @@ static esp_err_t h_status(httpd_req_t *req)
         (device_maintenance_writing() || device_maintenance_reboot_pending()) ? "true" : "false",
         reset_reason_name(),
         net_wifi_connected() ? "true" : "false",
-        panel.ip, net_wifi_ip6(), ip6all, esc_ssid, net_wifi_state_name(),
+        panel.ip, panel.ip6, panel.ip6_global ? "true" : "false", ip6all, esc_ssid, net_wifi_state_name(),
         (sdr_local_tx_active() || audio_spectrum_active()) ? net_wifi_rssi_cached_dbm() : net_wifi_rssi_dbm(),
         (unsigned)wifi_disc, wifi_disc_reason, (long long)(wifi_disc_age / 1000),
         net_wifi_setup_ap_active() ? "true" : "false",
@@ -2058,6 +2089,7 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned)net_ports_http(), (unsigned)net_ports_https(), (unsigned)net_ports_p2p(),
         (unsigned)net_http_active_port(), (unsigned)net_http_active_https_port(),
         net_http_ap_port_fallback() ? "true" : "false");
+    free(ip6all);
 
     /* v0.4 front panel: the four remappable key actions plus the live LED and
      * key state, so the panel can show what the hardware is doing.  Tiny (four

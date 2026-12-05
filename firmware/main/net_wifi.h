@@ -109,6 +109,8 @@ typedef struct {
     char configured[64];
     char advertised[64];
     char ip[16];
+    char ip6[48];
+    bool ip6_global;
     net_wifi_mdns_state_t mdns_state;
 } net_wifi_panel_t;
 

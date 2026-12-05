@@ -4501,7 +4501,10 @@ function sdrFriendlyError(err) {
 function formatPanelOrigin(protocol, host, port) {
   const p = Number(port) || (protocol === 'https:' ? 443 : 80);
   const def = protocol === 'https:' ? 443 : 80;
-  return protocol + '//' + host + (p === def ? '' : ':' + p) + '/';
+  const h = (String(host || '').includes(':') && !String(host || '').startsWith('['))
+    ? ('[' + host + ']')
+    : String(host || '');
+  return protocol + '//' + h + (p === def ? '' : ':' + p) + '/';
 }
 function sdrHttpsEntry(httpsPort) {
   if (!window.isSecureContext) {
@@ -6688,14 +6691,18 @@ function renderNp2p(s) {
   }
   if ($('npV6')) {
     const v6 = (s.wifi && s.wifi.ip6 && s.wifi.ip6.length) ? s.wifi.ip6 : '';
+    const v6Global = !!(v6 && (s.wifi.ip6_global === true || (s.wifi.ip6_global === undefined && !/^fe80:/i.test(v6) && !/^f[cd][0-9a-f]{2}:/i.test(v6))));
+    const v6LinkLocal = !!(v6 && /^fe80:/i.test(v6));
+    const p2pPort = Number(s.ports?.p2p ?? 54321) || 54321;
     const el = $('npV6');
-    const txt = v6 ? ('[' + v6 + ']:54321')
-                   : ((s.wifi && s.wifi.connected)
-                      ? '无 IPv6（路由器未下发 RA）' : '无 IPv6');
+    const txt = v6Global ? ('[' + v6 + ']:' + p2pPort)
+      : (v6 && !v6LinkLocal) ? ('[' + v6 + ']:' + p2pPort + '（仅内网 ULA）')
+      : v6LinkLocal ? '仅链路本地 IPv6（路由器未下发公网前缀）'
+      : ((s.wifi && s.wifi.connected) ? '无 IPv6（路由器未开启 SLAAC / 未下发 RA）' : '无 IPv6');
     if (el.textContent !== txt) {
       el.textContent = txt;
     }
-    el.classList.toggle('np2p-empty', !v6);
+    el.classList.toggle('np2p-empty', !v6Global);
   }
   let natTxt = 'NAT 未知';
   let natCls = 'np2p-nat';
@@ -7267,18 +7274,29 @@ async function refresh() {
     const defaultHost = s.wifi.mdns_host ?? s.wifi.host ?? '';
     const lanHost = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(defaultHost) ? defaultHost + '.local' : '';
     const lanIp = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(s.wifi.ip) ? s.wifi.ip : '';
+    const rawIp6 = (s.wifi.ip6 && /^[0-9a-f:.]+$/i.test(s.wifi.ip6) && s.wifi.ip6.includes(':')) ? s.wifi.ip6 : '';
+    const lanIp6 = (rawIp6 && !/^fe80:/i.test(rawIp6)) ? rawIp6 : '';
     const lanLink = address => {
+      const isV6 = address.includes(':');
+      const dispHost = isV6 ? ('[' + address + ']') : address;
       const href = typeof formatPanelOrigin === 'function'
         ? formatPanelOrigin('https:', address, activeHttps)
-        : ('https://' + address + (activeHttps === 443 ? '' : ':' + activeHttps) + '/');
-      const label = activeHttps === 443 ? address : (address + ':' + activeHttps);
-      return '<a href="' + href + '" target="_blank" rel="noopener" style="color:inherit">' + label + '</a>';
+        : ('https://' + dispHost + (activeHttps === 443 ? '' : ':' + activeHttps) + '/');
+      const label = activeHttps === 443 ? dispHost : (dispHost + ':' + activeHttps);
+      return '<a href="' + href + '" target="_blank" rel="noopener" style="color:inherit">' + escHtml(label) + '</a>';
     };
     const domainStatus = {pending: '域名发布中', error: '域名发布异常', conflict: '配置名重名'};
+    const lanParts = [lanIp && lanLink(lanIp), lanHost && lanLink(lanHost), lanIp6 && lanLink(lanIp6), domainStatus[s.wifi.mdns_state]].filter(Boolean);
     $('lanPill').innerHTML = s.wifi.connected
-      ? [lanIp && lanLink(lanIp), lanHost && lanLink(lanHost), domainStatus[s.wifi.mdns_state]].filter(Boolean).join(' · ')
+      ? lanParts.join(' · ')
       : (s.wifi.ap ? ('AP ' + escHtml(s.wifi.ap_ip)) : escHtml(s.wifi.state));
     $('lanPill').className = 'pill ' + (s.wifi.connected ? 'up' : 'down');
+    const devNetAddr = document.getElementById('deviceNetAddr');
+    if (devNetAddr) {
+      devNetAddr.innerHTML = s.wifi.connected
+        ? ('当前管理地址：' + (lanParts.length ? lanParts.join(' · ') : '获取中…'))
+        : ('当前网络状态：' + (s.wifi.ap ? ('AP ' + escHtml(s.wifi.ap_ip)) : escHtml(s.wifi.state)));
+    }
     if (s.ports && window.syncServicePortsUi) { window.syncServicePortsUi(s.ports); }
 
     const mm = Math.floor(s.uptime / 60), ss = s.uptime % 60;
@@ -7712,6 +7730,7 @@ refresh();
   card('eq_mixer', document.getElementById('eqMixerSection'), { title: '6 段参量均衡与用户 EQ 预设', defaultOpen: false });
   card('event_log', document.getElementById('eventLogSection'), { title: '系统事件与指令终端', defaultOpen: false });
   card('ota_reset', document.getElementById('otaResetSection'), { title: '固件手动升级与恢复设置', defaultOpen: false });
+  card('service_ports', document.getElementById('servicePorts'), { title: '服务端口（管理面板与通信接口）', defaultOpen: false });
   card('rf_band_adv', document.getElementById('rfBandAdvSection'), { title: '物理模块频段与发射超时', defaultOpen: false });
   card('np2p_adv', document.getElementById('np2pAdvSection'), { title: '高级：STUN、拒绝列表与网络诊断', defaultOpen: false });
 })();
@@ -7782,7 +7801,7 @@ refresh();
   audio.querySelector('h2').textContent='音频增益';eq.querySelector('h2').textContent='调音台 EQ';rf.querySelector('h2').textContent='射频参数';ch.querySelector('h2').textContent='预设信道';
   move(audio,'audio');move(tail,'audio');move(eq,'audio');
   const maintenance=document.getElementById('log').closest('.card');maintenance.querySelector('h2').textContent='日志、升级与恢复';move(maintenance,'device');
-  const link=card('网络管理');link.innerHTML='<h3>网络管理</h3><a href="/setup">打开 Wi-Fi 与网络设置</a>';pages.device.append(link);
+  const link=card('网络管理');link.innerHTML='<h3>网络管理</h3><div id="deviceNetAddr" class="hint" style="margin:0 0 8px;word-break:break-all">当前管理地址：读取中…</div><a href="/setup">打开 Wi-Fi 与网络设置</a>';pages.device.append(link);
   function subnav(page,items){const tabs=document.createElement('div');tabs.className='panel-subnav';pages[page].children[0].after(tabs);items.forEach(([title,el],i)=>{const b=document.createElement('button');b.textContent=title;b.classList.toggle('on',i===0);tabs.append(b);el.hidden=i!==0;b.onclick=()=>{for(const [,node] of items)node.hidden=node!==el;for(const button of tabs.children)button.classList.toggle('on',button===b);};});}
   subnav('radio',[['射频参数',rf],['预设信道',ch]]);subnav('audio',[['调音台 EQ',eq],['增益',audio],['尾音',tail]]);
   // Empty legacy wrappers are hidden only after all existing nodes have been moved.
@@ -8096,6 +8115,7 @@ refresh();
     if (activeHint) {
       activeHint.textContent = '当前生效：HTTP ' + activeHttp + ' · HTTPS ' + activeHttps + ' · P2P UDP ' + p2p + fb;
     }
+    window.ORLCollapse?.setMeta?.('service_ports', 'HTTP ' + activeHttp + ' · HTTPS ' + activeHttps + ' · P2P ' + p2p);
     const active = document.activeElement;
     if (!dirty && active !== httpIn && active !== httpsIn && active !== p2pIn) {
       httpIn.value = String(Number(ports.http ?? 80) || 80);

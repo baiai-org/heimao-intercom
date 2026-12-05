@@ -8,7 +8,25 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
 #include "panel_address.h"
 #include "net_ports.h"
+#include "ipv6_select.h"
 #include <assert.h>
+#include <string.h>
+
+static void set_v6(ipv6_slot_info_t *s, uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3,
+                   bool pref, bool depr, uint32_t plife, uint32_t vlife) {
+    uint8_t *b = (uint8_t *)s->addr;
+    uint32_t w[4] = {w0, w1, w2, w3};
+    for (int i = 0; i < 4; ++i) {
+        b[i * 4 + 0] = (uint8_t)(w[i] >> 24);
+        b[i * 4 + 1] = (uint8_t)(w[i] >> 16);
+        b[i * 4 + 2] = (uint8_t)(w[i] >> 8);
+        b[i * 4 + 3] = (uint8_t)(w[i]);
+    }
+    s->preferred = pref;
+    s->deprecated = depr;
+    s->pref_life = plife;
+    s->valid_life = vlife;
+}
 int main(void) {
     const struct {
         const char *host, *name, *ip;
@@ -95,7 +113,57 @@ int main(void) {
     assert(!strcmp(outp, "https://192.0.2.178:8443/"));
     assert(!panel_address_location_port("orl2.local:80", "orl2", "192.0.2.178", false, 8080, outp, sizeof(outp)));
 
-    puts("PASS: exact configured mDNS name, DHCP address, HTTP/HTTPS, no downgrade, no IP loop, unrelated/proxy hosts, invalid address and bounded output; HTTPS entry & custom ports");
+    /* IPv6 HTTPS redirect formatting */
+    char out6[80] = "";
+    assert(panel_https_location_ip6_port("240e:390:1234::56", 443, out6, sizeof(out6)));
+    assert(!strcmp(out6, "https://[240e:390:1234::56]/"));
+    assert(panel_https_location_ip6_port("240e:390:1234::56", 8443, out6, sizeof(out6)));
+    assert(!strcmp(out6, "https://[240e:390:1234::56]:8443/"));
+    assert(!panel_https_location_ip6_port("192.0.2.178", 443, out6, sizeof(out6)));
+    assert(!panel_https_location_ip6_port("[240e::1]", 443, out6, sizeof(out6)));
+    assert(!panel_https_location_ip6_port("240e::1\r\nX:y", 443, out6, sizeof(out6)));
+    assert(!panel_https_location_ip6_port("", 443, out6, sizeof(out6)));
+
+    /* IPv6 slot selection policy */
+    ipv6_slot_info_t slots[6];
+    memset(slots, 0, sizeof(slots));
+    bool is_global = false;
+    /* Slot 0: link-local, Slot 1: deprecated old global, Slot 2: preferred new global */
+    set_v6(&slots[0], 0xfe800000u, 0, 0, 1, true, false, 0xffffffffu, 0xffffffffu);
+    set_v6(&slots[1], 0x240e0001u, 0, 0, 1, false, true, 0, 3600);
+    set_v6(&slots[2], 0x240e0002u, 0, 0, 2, true, false, 7200, 14400);
+    assert(ipv6_select_best(slots, 6, -1, &is_global) == 2 && is_global);
+
+    /* Both preferred global: longer pref_life wins over lower slot index */
+    set_v6(&slots[1], 0x240e0001u, 0, 0, 1, true, false, 600, 3600);
+    set_v6(&slots[2], 0x240e0002u, 0, 0, 2, true, false, 7200, 14400);
+    assert(ipv6_select_best(slots, 6, 1, &is_global) == 2 && is_global);
+
+    /* Equal pref_life: last_got_idx wins */
+    set_v6(&slots[1], 0x240e0001u, 0, 0, 1, true, false, 7200, 14400);
+    set_v6(&slots[3], 0x240e0003u, 0, 0, 3, true, false, 7200, 14400);
+    assert(ipv6_select_best(slots, 6, 3, &is_global) == 3 && is_global);
+
+    /* ULA + Link-Local only -> ULA wins, is_global=false */
+    memset(slots, 0, sizeof(slots));
+    set_v6(&slots[0], 0xfe800000u, 0, 0, 1, true, false, 0xffffffffu, 0xffffffffu);
+    set_v6(&slots[1], 0xfd123456u, 0, 0, 1, true, false, 3600, 7200);
+    assert(ipv6_select_best(slots, 6, -1, &is_global) == 1 && !is_global);
+
+    /* Link-Local only -> slot 0, is_global=false */
+    memset(slots, 0, sizeof(slots));
+    set_v6(&slots[0], 0xfe800000u, 0, 0, 1, true, false, 0xffffffffu, 0xffffffffu);
+    assert(ipv6_select_best(slots, 6, -1, &is_global) == 0 && !is_global);
+
+    /* Unusable (unspecified / loopback / multicast / tentative) -> -1 */
+    memset(slots, 0, sizeof(slots));
+    set_v6(&slots[0], 0, 0, 0, 0, true, false, 100, 100);
+    set_v6(&slots[1], 0, 0, 0, 1, true, false, 100, 100);
+    set_v6(&slots[2], 0xff020000u, 0, 0, 1, true, false, 100, 100);
+    set_v6(&slots[3], 0x240e0001u, 0, 0, 1, false, false, 100, 100);
+    assert(ipv6_select_best(slots, 6, -1, &is_global) == -1 && !is_global);
+
+    puts("PASS: exact configured mDNS name, DHCP address, HTTP/HTTPS, no downgrade, no IP loop, unrelated/proxy hosts, invalid address and bounded output; HTTPS entry, custom ports & IPv6 selection/redirect");
     return 0;
 }
 '''

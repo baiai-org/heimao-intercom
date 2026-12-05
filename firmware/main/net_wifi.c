@@ -1,6 +1,7 @@
 /* Saved Wi-Fi management. All driver transitions run in one worker. */
 #include "net_wifi.h"
 #include "net_http.h"
+#include "ipv6_select.h"
 #include "maintenance_clock.h"
 #include "brand.h"
 #include "wifi_policy.h"
@@ -14,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_netif_net_stack.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -21,7 +23,12 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/inet.h"
+#include "lwip/nd6.h"
 #include "lwip/sockets.h"
+#include "lwip/tcpip.h"
+#if LWIP_IPV6_DHCP6
+#include "lwip/dhcp6.h"
+#endif
 #include "nvs.h"
 #include "sdkconfig.h"
 #include "dns_server.h"
@@ -38,6 +45,7 @@ static const char *TAG = "wifi";
 #define EV_LOST_IP BIT4
 #define EV_AP_JOIN BIT5
 #define EV_MDNS BIT6
+#define EV_IP6 BIT7
 
 typedef struct {
     wifi_profile_store_t store;
@@ -68,7 +76,10 @@ static int64_t s_debug_at, s_announce_at;
 static int64_t s_config_until;
 static int64_t s_setup_until;
 static char s_setup_owner[65];
-static char s_ip[16], s_ssid[33], s_hostname[64] = "orl", s_ap_ssid[33];
+static char s_ip[16], s_ip6_cached[48], s_ssid[33], s_hostname[64] = "orl", s_ap_ssid[33];
+static bool s_ip6_global;
+static int s_last_ip6_idx = -1;
+static int64_t s_last_ip6_poll_ms;
 static char s_state[24] = "off";
 static int s_rssi;
 static dns_server_handle_t s_dns;
@@ -92,6 +103,8 @@ static void update_panel_locked(void)
     strcpy(panel.configured, s_hostname);
     if (s_connected) {
         strcpy(panel.ip, s_ip);
+        strcpy(panel.ip6, s_ip6_cached);
+        panel.ip6_global = s_ip6_global;
         if (s_mdns_dirty || s_mdns_syncing) {
             panel.mdns_state = NET_WIFI_MDNS_PENDING;
         } else if (s_mdns_error != ESP_OK) {
@@ -313,6 +326,96 @@ static void ip6_ensure_linklocal(void)
     if (s_netif && esp_netif_get_ip6_linklocal(s_netif, &a) != ESP_OK) {
         (void)esp_netif_create_ip6_linklocal(s_netif);
     }
+#if LWIP_IPV6 && LWIP_IPV6_DHCP6
+    if (s_netif) {
+        LOCK_TCPIP_CORE();
+        struct netif *n = (struct netif *)esp_netif_get_netif_impl(s_netif);
+        if (n) {
+            (void)dhcp6_enable_stateless(n);
+        }
+        UNLOCK_TCPIP_CORE();
+    }
+#endif
+}
+
+static void ip6_purge_non_linklocal(bool deprecated_only, bool restart_nd6)
+{
+#if LWIP_IPV6
+    if (!s_netif) { return; }
+    LOCK_TCPIP_CORE();
+    struct netif *n = (struct netif *)esp_netif_get_netif_impl(s_netif);
+    if (n) {
+        for (int i = 1; i < LWIP_IPV6_NUM_ADDRESSES; ++i) {
+            const u8_t st = netif_ip6_addr_state(n, i);
+            if (ip6_addr_isinvalid(st)) { continue; }
+            if (!deprecated_only || ip6_addr_isdeprecated(st)) {
+                netif_ip6_addr_set_state(n, i, IP6_ADDR_INVALID);
+            }
+        }
+        if (restart_nd6 && netif_is_up(n)) {
+            nd6_restart_netif(n);
+        }
+    }
+    UNLOCK_TCPIP_CORE();
+#else
+    (void)deprecated_only;
+    (void)restart_nd6;
+#endif
+}
+
+static bool ip6_refresh_locked(bool connected)
+{
+    char next_ip6[48] = "";
+    bool next_global = false;
+#if LWIP_IPV6
+    if (connected && s_netif) {
+        ipv6_slot_info_t slots[LWIP_IPV6_NUM_ADDRESSES];
+        memset(slots, 0, sizeof(slots));
+        int last_idx = -1;
+        portENTER_CRITICAL(&s_event_mux);
+        last_idx = s_last_ip6_idx;
+        portEXIT_CRITICAL(&s_event_mux);
+
+        LOCK_TCPIP_CORE();
+        struct netif *n = (struct netif *)esp_netif_get_netif_impl(s_netif);
+        if (n && netif_is_up(n)) {
+            for (int i = 0; i < LWIP_IPV6_NUM_ADDRESSES; ++i) {
+                const u8_t st = netif_ip6_addr_state(n, i);
+                if (ip6_addr_isinvalid(st)) { continue; }
+                const ip6_addr_t *a = netif_ip6_addr(n, i);
+                memcpy(slots[i].addr, a->addr, sizeof(slots[i].addr));
+                slots[i].preferred = ip6_addr_ispreferred(st);
+                slots[i].deprecated = ip6_addr_isdeprecated(st);
+#if LWIP_IPV6_ADDRESS_LIFETIMES
+                slots[i].pref_life = netif_ip6_addr_pref_life(n, i);
+                slots[i].valid_life = netif_ip6_addr_valid_life(n, i);
+#endif
+            }
+        }
+        UNLOCK_TCPIP_CORE();
+
+        const int best = ipv6_select_best(slots, LWIP_IPV6_NUM_ADDRESSES, last_idx, &next_global);
+        if (best >= 0) {
+            if (!inet_ntop(AF_INET6, slots[best].addr, next_ip6, sizeof(next_ip6))) {
+                next_ip6[0] = '\0';
+                next_global = false;
+            }
+        }
+    }
+#else
+    (void)connected;
+#endif
+    const bool changed = (strcmp(s_ip6_cached, next_ip6) != 0) || (s_ip6_global != next_global);
+    if (changed) {
+        strcpy(s_ip6_cached, next_ip6);
+        s_ip6_global = next_global;
+        if (next_ip6[0]) {
+            ESP_LOGI(TAG, "IPv6 updated: %s (%s)", next_ip6, next_global ? "global" : "local");
+        } else {
+            ESP_LOGI(TAG, "IPv6 cleared");
+        }
+    }
+    return changed;
 }
 
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -331,9 +434,15 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) { bits = EV_IP; }
     if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) { bits = EV_LOST_IP; }
-    if (bits == EV_IP || bits == EV_LOST_IP ||
-        (base == IP_EVENT && id == IP_EVENT_GOT_IP6 && data &&
-         ((const ip_event_got_ip6_t *)data)->esp_netif == s_netif)) {
+    if (base == IP_EVENT && id == IP_EVENT_GOT_IP6 && data &&
+        ((const ip_event_got_ip6_t *)data)->esp_netif == s_netif) {
+        const ip_event_got_ip6_t *e6 = (const ip_event_got_ip6_t *)data;
+        portENTER_CRITICAL(&s_event_mux);
+        ++s_ip_epoch;
+        s_last_ip6_idx = e6->ip_index;
+        portEXIT_CRITICAL(&s_event_mux);
+        bits |= EV_IP6;
+    } else if (bits == EV_IP || bits == EV_LOST_IP) {
         portENTER_CRITICAL(&s_event_mux);
         ++s_ip_epoch;
         portEXIT_CRITICAL(&s_event_mux);
@@ -380,7 +489,8 @@ static void disconnect_for_switch(int64_t now)
 {
     if (s_scan_running) { (void)esp_wifi_scan_stop(); s_scan_discard = true; }
     (void)esp_wifi_disconnect();
-    s_connected = false; s_ip[0] = 0; s_rssi = 0;
+    s_connected = false; s_ip[0] = 0; s_ip6_cached[0] = 0; s_ip6_global = false; s_rssi = 0;
+    ip6_purge_non_linklocal(false, false);
     s_manager->policy.active = -1; s_manager->policy.attempt_until = 0;
     wifi_policy_offline(&s_manager->policy, now);
     /* Drain the old disconnect/scan events before a new association. APSTA
@@ -513,14 +623,27 @@ static void manager_step(uint32_t events, int64_t now)
      * notifications cannot complete a different profile or reset recovery. */
     wifi_ap_record_t ap;
     const bool associated = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
-    if ((events & EV_ASSOC) && associated && s_netif) { (void)esp_netif_dhcpc_start(s_netif); }
+    if ((events & EV_ASSOC) && associated && s_netif) {
+        (void)esp_netif_dhcpc_start(s_netif);
+        ip6_ensure_linklocal();
+    }
     if ((events & EV_IP) && !s_hold_until && !s_ap_on && policy->active >= 0 && associated &&
         !strncmp((char *)ap.ssid, s_ssid, sizeof(ap.ssid))) {
         esp_netif_ip_info_t info;
         if (esp_netif_get_ip_info(s_netif, &info) == ESP_OK && info.ip.addr) {
-            snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&info.ip));
+            char new_ip[16];
+            snprintf(new_ip, sizeof(new_ip), IPSTR, IP2STR(&info.ip));
+            const bool ipv4_rotated = s_ip[0] != '\0' && strcmp(s_ip, new_ip) != 0;
+            strcpy(s_ip, new_ip);
             s_connected = true; wifi_policy_online(policy, now);
-            strcpy(s_state, "up"); ip6_ensure_linklocal(); s_announce_at = now;
+            strcpy(s_state, "up");
+            ip6_ensure_linklocal();
+            if (ipv4_rotated) {
+                /* DHCPv4 lease changed while associated: drop deprecated IPv6 slots
+                 * and solicit a fresh RA so IPv6 stays in sync with the router. */
+                ip6_purge_non_linklocal(true, true);
+            }
+            s_announce_at = now;
             ESP_LOGI(TAG, "saved profile acquired IP %s", s_ip);
             maintenance_clock_network_ready();
         }
@@ -530,7 +653,8 @@ static void manager_step(uint32_t events, int64_t now)
     if ((events & (EV_DISC | EV_LOST_IP)) && !s_hold_until &&
         ((!associated) || ((events & EV_LOST_IP) && !current_ip.ip.addr))) {
         const bool was_online = s_connected;
-        s_connected = false; s_ip[0] = 0; s_rssi = 0;
+        s_connected = false; s_ip[0] = 0; s_ip6_cached[0] = 0; s_ip6_global = false; s_rssi = 0;
+        ip6_purge_non_linklocal(false, false);
         if (was_online) { wifi_policy_offline(policy, now); policy->active = -1; s_ap_suppressed = false; }
         else { wifi_policy_failed(policy, now); }
         if (associated) { disconnect_for_switch(now); }
@@ -606,8 +730,18 @@ static void wifi_worker(void *arg)
         strcpy(previous_ip, s_ip);
         const int64_t now = wifi_now();
         manager_step(events, now);
-        const bool address_changed = strcmp(previous_ip, s_ip) != 0;
-        const bool changed = s_mdns_dirty || address_changed || (events & (EV_IP | EV_MDNS));
+        bool ip6_changed = false;
+        if ((events & (EV_IP | EV_IP6 | EV_DISC | EV_LOST_IP)) ||
+            (s_connected && now - s_last_ip6_poll_ms >= 1000)) {
+            s_last_ip6_poll_ms = now;
+            ip6_changed = ip6_refresh_locked(s_connected);
+        } else if (!s_connected && s_ip6_cached[0]) {
+            s_ip6_cached[0] = '\0';
+            s_ip6_global = false;
+            ip6_changed = true;
+        }
+        const bool address_changed = strcmp(previous_ip, s_ip) != 0 || ip6_changed;
+        const bool changed = s_mdns_dirty || address_changed || (events & (EV_IP | EV_IP6 | EV_MDNS));
         const bool online = s_connected;
         char requested[sizeof(s_hostname)];
         strcpy(requested, s_hostname);
@@ -690,6 +824,8 @@ void net_wifi_shutdown(void)
     }
     s_connected = false;
     s_ip[0] = 0;
+    s_ip6_cached[0] = 0;
+    s_ip6_global = false;
     s_rssi = 0;
     strcpy(s_state, "off");
     if (locked) { wifi_unlock(); }
@@ -937,18 +1073,6 @@ esp_err_t net_wifi_profiles_json(char *out, size_t len)
  * Empty string when the network has no IPv6. */
 static char s_ip6[48];
 
-static bool ip6_usable(const esp_ip6_addr_t *a)
-{
-    if (!a) { return false; }
-    if (a->addr[0] == 0 && a->addr[1] == 0 && a->addr[2] == 0 && a->addr[3] == 0) {
-        return false;                 /* unspecified */
-    }
-    if ((a->addr[0] & 0xFF000000u) == 0xFF000000u) {
-        return false;                 /* multicast */
-    }
-    return true;
-}
-
 /* Diagnostic dump: why does this interface have no IPv6?  Reads both the
  * esp_netif view and the raw lwIP netif, because "empty list" can mean either
  * "IPv6 not enabled on the interface" or "no address assigned yet". */
@@ -1003,8 +1127,9 @@ int net_wifi_ip6_json(char *out, size_t out_len)
     size_t o = 0;
     int n_out = 0;
     o += (size_t)snprintf(out + o, out_len - o, "[");
+#if LWIP_IPV6
     if (s_netif) {
-        esp_ip6_addr_t list[4];
+        esp_ip6_addr_t list[LWIP_IPV6_NUM_ADDRESSES];
         const int n = esp_netif_get_all_ip6(s_netif, list);
         for (int i = 0; i < n && o + 48 < out_len; ++i) {
             char a[48] = {0};
@@ -1016,45 +1141,23 @@ int net_wifi_ip6_json(char *out, size_t out_len)
             n_out++;
         }
     }
+#endif
     snprintf(out + o, out_len - o, "]");
     return n_out;
 }
 
 const char *net_wifi_ip6(void)
 {
-    s_ip6[0] = '\0';
-    if (!s_netif) {
-        return s_ip6;
-    }
-    esp_ip6_addr_t list[4];
-    const int n = esp_netif_get_all_ip6(s_netif, list);
-    if (n <= 0) {
+    net_wifi_panel_t panel;
+    net_wifi_panel_snapshot(&panel);
+    strcpy(s_ip6, panel.ip6);
+    if (!s_ip6[0] && s_connected) {
         static int64_t last_dbg;
         const int64_t now = esp_timer_get_time() / 1000;
         if (now - last_dbg > 10000) {          /* at most once per 10 s */
             last_dbg = now;
             net_wifi_ip6_debug("status");
         }
-        return s_ip6;
-    }
-    int global = -1, ula = -1, linklocal = -1;
-    for (int i = 0; i < n; ++i) {
-        if (!ip6_usable(&list[i])) { continue; }
-        const uint32_t f = ntohl(list[i].addr[0]);   /* bytes are network order */
-        if ((f & 0xFE000000u) == 0xFC000000u) {          /* fc00::/7 */
-            if (ula < 0) { ula = i; }
-        } else if ((f & 0xFFC00000u) == 0xFE800000u) {   /* fe80::/10 */
-            if (linklocal < 0) { linklocal = i; }
-        } else if (global < 0) {
-            global = i;
-        }
-    }
-    const int pick = (global >= 0) ? global : ((ula >= 0) ? ula : linklocal);
-    if (pick < 0) {
-        return s_ip6;
-    }
-    if (!inet_ntop(AF_INET6, list[pick].addr, s_ip6, sizeof(s_ip6))) {
-        s_ip6[0] = '\0';
     }
     return s_ip6;
 }
